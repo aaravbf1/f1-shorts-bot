@@ -1078,6 +1078,7 @@ def build_short_video(
     rate: str = TTS_RATE,
     pitch: str = TTS_PITCH,
     thumbnail_path: Path | None = None,
+    persist_used_images: bool = True,
 ) -> dict[str, Any]:
     """Render a complete 9:16 1080x1920 30fps H.264 YouTube Short (< 60s) + custom high-click thumbnail."""
     from moviepy import AudioFileClip, VideoClip
@@ -1096,7 +1097,10 @@ def build_short_video(
     category_label = str(script_data.get("category_label", "Formula 1"))
 
     # 1. Fetch ONE dedicated, unique, narration-matched real F1 photo per scene + hero thumbnail
-    hero_photo_path, scene_photo_paths, scene_match_meta = fetch_f1_photos_for_script(script_data)
+    hero_photo_path, scene_photo_paths, scene_match_meta = fetch_f1_photos_for_script(
+        script_data,
+        persist_used=persist_used_images,
+    )
 
     # 2. Generate vibrant high-contrast 1080x1920 custom thumbnail image
     thumb_hook = str(script_data.get("thumbnail_hook") or script_data.get("title") or "INSANE F1 STORY")

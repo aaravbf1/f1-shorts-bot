@@ -86,7 +86,10 @@ class F1TopicCandidate(BaseModel):
         description="Short unique kebab-case identifier, e.g. '2005-us-gp-six-cars-only'."
     )
     working_title: str = Field(
-        description="Punchy curiosity-gap title strictly under 60 characters ending with #shorts."
+        description=(
+            "Short, dramatic, high-tension curiosity hook (4-8 words before hashtags) ending with #F1 #shorts "
+            "(e.g. \"Verstappen's Brutal Message to McLaren! #F1 #shorts\"). Strictly under 60 characters total."
+        )
     )
     angle: str = Field(
         description="One-sentence dramatic human angle focusing on ego, danger, speed, or controversy."

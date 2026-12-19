@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import math
+import os
 import random
 import re
 import struct
 import time
 import wave
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +30,8 @@ from config import (
     SAFE_RIGHT,
     SAFE_WIDTH,
     TEAM_PALETTES,
+    USED_IMAGES_FILE,
+    USED_IMAGES_MAX_ENTRIES,
     VIDEO_HEIGHT,
     VIDEO_WIDTH,
     ensure_directories,
@@ -114,6 +119,10 @@ EXCLUDED_IMAGE_PATTERNS = (
     "formula_e",
     "formula e",
     "formula-e",
+    "formulae",
+    "formula_drift",
+    "formula drift",
+    "harley",
     "e-prix",
     "eprix",
     "mini_electric",
@@ -127,22 +136,220 @@ EXCLUDED_IMAGE_PATTERNS = (
     "le mans",
     "24_hours",
     "24 hours",
+    "goodwood",
+    "handshake",
+    "shaking_hands",
+    "shaking hands",
+    "festival_of_speed",
+    "festival of speed",
+    "super_formula",
+    "super formula",
+    "petronas_towers",
+    "foyer",
+    "exhibition",
+    "museum",
+    "musée",
 )
 
 FALLBACK_F1_PHOTO_QUERIES = [
-    "Formula One race car track action",
-    "Formula 1 pit stop crew",
-    "Formula 1 starting grid race",
-    "Ferrari Formula 1 car race",
-    "Red Bull Racing Formula 1 car",
-    "McLaren Formula 1 race car",
-    "Mercedes AMG Formula 1 car",
-    "Monaco Grand Prix Formula 1",
-    "Silverstone British Grand Prix Formula 1",
-    "Spa Francorchamps Belgian Grand Prix Formula 1",
-    "Monza Italian Grand Prix Formula 1",
-    "Formula 1 driver podium celebration",
+    "Formula 1 race track",
+    "Formula 1 Grand Prix racing",
+    "Formula 1 starting grid",
+    "Ferrari F1 car",
+    "Red Bull F1 car",
+    "McLaren F1 car",
+    "Mercedes F1 car",
+    "Aston Martin F1 car",
+    "Williams F1 car",
+    "Monaco Grand Prix F1",
+    "Silverstone Grand Prix F1",
+    "Spa Francorchamps F1",
+    "Monza Grand Prix F1",
+    "Suzuka Grand Prix F1",
+    "Formula 1 pit lane",
+    "Formula 1 podium celebration",
 ]
+
+KNOWN_F1_TEAMS = (
+    "Ferrari",
+    "Red Bull",
+    "McLaren",
+    "Mercedes",
+    "Aston Martin",
+    "Williams",
+    "Alpine",
+    "Haas",
+    "Sauber",
+    "Renault",
+    "Lotus",
+    "Brabham",
+    "Benetton",
+    "Brawn",
+    "Jordan",
+    "Tyrrell",
+    "Alfa Romeo",
+    "AlphaTauri",
+    "Toro Rosso",
+    "Force India",
+    "Racing Point",
+)
+
+KNOWN_F1_DRIVERS = (
+    "Verstappen",
+    "Hamilton",
+    "Leclerc",
+    "Norris",
+    "Piastri",
+    "Russell",
+    "Sainz",
+    "Alonso",
+    "Perez",
+    "Gasly",
+    "Ocon",
+    "Albon",
+    "Stroll",
+    "Tsunoda",
+    "Hulkenberg",
+    "Bottas",
+    "Antonelli",
+    "Bearman",
+    "Lawson",
+    "Colapinto",
+    "Hadjar",
+    "Bortoleto",
+    "Schumacher",
+    "Senna",
+    "Prost",
+    "Vettel",
+    "Raikkonen",
+    "Ricciardo",
+    "Rosberg",
+    "Button",
+    "Mansell",
+    "Lauda",
+    "Hunt",
+    "Hakkinen",
+    "Coulthard",
+    "Barrichello",
+    "Massa",
+    "Webber",
+    "Grosjean",
+    "Villeneuve",
+    "Piquet",
+    "Fangio",
+    "Clark",
+    "Stewart",
+    "Hill",
+    "Andretti",
+    "Pironi",
+    "Berger",
+    "Alesi",
+    "Montoya",
+    "Kubica",
+)
+
+KNOWN_F1_TRACKS = (
+    "Monaco",
+    "Monza",
+    "Silverstone",
+    "Spa",
+    "Suzuka",
+    "Interlagos",
+    "Imola",
+    "Zandvoort",
+    "Bahrain",
+    "Jeddah",
+    "Melbourne",
+    "Adelaide",
+    "Montreal",
+    "Austin",
+    "Miami",
+    "Las Vegas",
+    "Singapore",
+    "Baku",
+    "Qatar",
+    "Abu Dhabi",
+    "Hungary",
+    "Austria",
+    "Barcelona",
+    "Mexico",
+    "Indianapolis",
+    "Nurburgring",
+    "Hockenheim",
+)
+
+
+class UsedImagesStore:
+    """Cross-video image tracker backed by used_images.json (capped to last N entries)."""
+
+    def __init__(
+        self,
+        path: Path = USED_IMAGES_FILE,
+        max_entries: int = USED_IMAGES_MAX_ENTRIES,
+    ) -> None:
+        self.path = path
+        self.max_entries = max(50, max_entries)
+
+    def load_entries(self) -> list[dict[str, Any]]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            return []
+        if isinstance(data, list):
+            return [e for e in data if isinstance(e, dict)]
+        if isinstance(data, dict) and isinstance(data.get("images"), list):
+            return [e for e in data["images"] if isinstance(e, dict)]
+        return []
+
+    def get_used_sets(self) -> tuple[set[str], set[str], set[str]]:
+        urls: set[str] = set()
+        sha1s: set[str] = set()
+        dhashes: set[str] = set()
+        for entry in self.load_entries():
+            u = str(entry.get("url", "")).strip()
+            s = str(entry.get("sha1", "")).strip()
+            d = str(entry.get("dhash", "")).strip()
+            if u:
+                urls.add(u)
+            if s:
+                sha1s.add(s)
+            if d:
+                dhashes.add(d)
+        return urls, sha1s, dhashes
+
+    def record_images(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Append newly used image records and cap the ledger to the latest `max_entries`."""
+        entries = self.load_entries()
+        existing_urls = {str(e.get("url", "")).strip() for e in entries}
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        for item in items:
+            url = str(item.get("url", "")).strip()
+            sha1 = str(item.get("sha1", "")).strip()
+            dhash = str(item.get("dhash", "")).strip()
+            title = str(item.get("title", "")).strip()
+            if not url or url in existing_urls or item.get("matched_via") == "fallback_bg":
+                continue
+            entries.append(
+                {
+                    "url": url,
+                    "sha1": sha1,
+                    "dhash": dhash,
+                    "title": title[:120],
+                    "used_at": now_iso,
+                }
+            )
+            existing_urls.add(url)
+
+        capped = entries[-self.max_entries :]
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = self.path.with_suffix(".json.tmp")
+        tmp_path.write_text(
+            json.dumps({"images": capped}, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(tmp_path, self.path)
+        return capped
 
 # Google Fonts static bold/extrabold TTF URLs (OFL licensed)
 FONT_DOWNLOAD_URLS = {
@@ -256,7 +463,8 @@ def _search_wikimedia_commons(query: str, limit: int = 14) -> list[dict[str, Any
         return []
     tokens = [t for t in clean_q.split() if len(t) > 1]
     subject_kws = _extract_subject_keywords(clean_q)
-    neg_terms = "-logo -cartoon -toy -diecast -miniature -svg -diagram -map -flag"
+    # Negative filters exclude logos, vectors, cartoons, toy/diecast models, maps, and Goodwood handshake photos
+    neg_terms = "-logo -cartoon -toy -diecast -miniature -svg -diagram -map -flag -goodwood -handshake"
 
     # Attempt 1: Specific query (up to 5 focused tokens)
     q1_tokens = tokens[:5]
@@ -424,30 +632,103 @@ def _compute_image_fingerprint(path: Path) -> tuple[str, str]:
     return raw_hash, dhash
 
 
+def _build_dynamic_retry_queries(
+    *context_texts: str,
+    primary_team_color: str = "",
+) -> list[str]:
+    """Build broader, context-accurate F1 retry queries ({driver} F1, {team} F1 car, {track} F1, race track)."""
+    combined = " ".join(str(t or "") for t in context_texts)
+    lowered = combined.lower()
+    queries: list[str] = []
+
+    def _add(q: str) -> None:
+        qn = " ".join(q.split()).strip()
+        if qn and qn.lower() not in {x.lower() for x in queries}:
+            queries.append(qn)
+
+    for driver in KNOWN_F1_DRIVERS:
+        if re.search(r"\b" + re.escape(driver.lower()) + r"\b", lowered):
+            _add(f"{driver} F1")
+
+    for team in KNOWN_F1_TEAMS:
+        if re.search(r"\b" + re.escape(team.lower()) + r"\b", lowered):
+            _add(f"{team} F1 car")
+
+    for track in KNOWN_F1_TRACKS:
+        if re.search(r"\b" + re.escape(track.lower()) + r"\b", lowered):
+            _add(f"{track} Grand Prix F1")
+
+    # Also infer team from primary_team_color if present
+    team_map = {
+        "ferrari": "Ferrari F1 car",
+        "red_bull": "Red Bull F1 car",
+        "mercedes": "Mercedes F1 car",
+        "mclaren": "McLaren F1 car",
+        "aston_martin": "Aston Martin F1 car",
+        "alpine": "Alpine F1 car",
+        "williams": "Williams F1 car",
+        "haas": "Haas F1 car",
+        "sauber": "Sauber F1 car",
+    }
+    team_q = team_map.get((primary_team_color or "").strip().lower())
+    if team_q:
+        _add(team_q)
+
+    # Always append randomized broad F1 race track queries (never a single static photo!)
+    broad_pool = [
+        "Formula 1 race track",
+        "Formula 1 Grand Prix racing",
+        "Formula 1 starting grid",
+        "Formula 1 pit lane",
+        "Formula 1 circuit overtake",
+    ]
+    random.shuffle(broad_pool)
+    for bq in broad_pool[:3]:
+        _add(bq)
+    return queries
+
+
 def _search_and_download_scene(
     visual_query: str,
     fallback_query: str,
     max_downloads: int = 3,
+    skip_urls: set[str] | None = None,
+    broader_queries: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Search visual_query first (strict 15s cap); fall back to fallback_query if < 2 valid images found."""
+    """Search visual_query first (15s cap); retry with fallback_query and broader F1/driver/team queries if needed.
+
+    Automatically skips any candidate URL already present in `skip_urls` (cross-video `used_images.json`).
+    """
     deadline = time.monotonic() + 15.0
+    blocked_urls = skip_urls or set()
+
+    def _filter_unseen(cands: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [c for c in cands if c.get("url") and c["url"] not in blocked_urls]
 
     # Tier 1: Ultra-specific visual_query
-    primary_cands = _search_wikimedia_commons(visual_query, limit=14)
+    primary_cands = _filter_unseen(_search_wikimedia_commons(visual_query, limit=14))
     if len(primary_cands) < 2 and time.monotonic() < deadline - 5.0:
-        primary_cands.extend(_search_wikipedia_pageimages(visual_query, limit=5))
+        primary_cands.extend(_filter_unseen(_search_wikipedia_pageimages(visual_query, limit=5)))
 
     tagged_cands: list[tuple[str, dict[str, Any]]] = [("visual_query", c) for c in primary_cands]
 
-    # Tier 2: Broader context-accurate fallback_query ONLY if visual_query returned < 2 valid candidates
-    if len(primary_cands) < 2 and fallback_query and time.monotonic() < deadline - 3.0:
-        fb_cands = _search_wikimedia_commons(fallback_query, limit=12)
-        if len(fb_cands) < 2 and time.monotonic() < deadline - 2.0:
-            fb_cands.extend(_search_wikipedia_pageimages(fallback_query, limit=5))
+    # Tier 2: Broader context-accurate fallback_query if visual_query yielded < 2 fresh candidates
+    if len(primary_cands) < 2 and fallback_query and time.monotonic() < deadline - 3.5:
+        fb_cands = _filter_unseen(_search_wikimedia_commons(fallback_query, limit=12))
+        if len(fb_cands) < 2 and time.monotonic() < deadline - 2.5:
+            fb_cands.extend(_filter_unseen(_search_wikipedia_pageimages(fallback_query, limit=5)))
         tagged_cands.extend(("fallback_query", c) for c in fb_cands)
 
+    # Tier 3: Dynamic broader driver/team/track/F1 retry queries if still short on fresh matches
+    if len(tagged_cands) < max_downloads and broader_queries:
+        for bq in broader_queries:
+            if len(tagged_cands) >= max_downloads + 2 or time.monotonic() >= deadline - 2.0:
+                break
+            b_cands = _filter_unseen(_search_wikimedia_commons(bq, limit=10))
+            tagged_cands.extend(("broader_retry", c) for c in b_cands[:4])
+
     downloaded_items: list[dict[str, Any]] = []
-    seen_urls: set[str] = set()
+    seen_urls: set[str] = set(blocked_urls)
     for matched_via, cand in tagged_cands:
         if len(downloaded_items) >= max_downloads or time.monotonic() >= deadline:
             break
@@ -473,34 +754,62 @@ def _search_and_download_scene(
 
 def fetch_f1_photos_for_script(
     script_data: dict[str, Any],
+    *,
+    used_images_store: UsedImagesStore | None = None,
+    persist_used: bool = True,
 ) -> tuple[Path, list[Path], list[dict[str, Any]]]:
-    """Shorts v4: Fetch ONE dedicated, unique, unrepeated high-res real F1 photo per scene.
+    """Fetch ONE dedicated, unique, unrepeated high-res real F1 photo per scene + hero thumbnail.
 
-    Uses each scene's `visual_query` first, falling back to `fallback_query` only when <2 valid
-    images are returned. Tracks URLs, SHA-1 hashes, and perceptual dHashes across the entire video
-    so the exact same photo NEVER appears twice in one Short.
+    - Skips any image already recorded in `used_images.json` (by URL, SHA-1, or perceptual dHash)
+      so photos never repeat across consecutive Shorts.
+    - When a scene search finds no fresh valid match, retries with broader dynamic driver/team/track
+      and randomized F1 race-track queries instead of a static fallback photo.
     """
     ensure_directories()
     t0 = time.monotonic()
 
+    store = used_images_store or UsedImagesStore()
+    global_used_urls, global_used_sha1, global_used_dhash = store.get_used_sets()
+    logger.info(
+        "Loaded %d previously used image(s) from %s to prevent cross-video repeats.",
+        len(global_used_urls),
+        store.path.name,
+    )
+
     scenes = script_data.get("scenes") or script_data.get("beats") or []
+    primary_team_color = str(script_data.get("primary_team_color", ""))
+    topic_context = f"{script_data.get('title', '')} {script_data.get('angle', '')} {script_data.get('topic_slug', '')}"
+
     hero_query = str(
         script_data.get("hero_photo_query")
         or (scenes[0].get("visual_query") or scenes[0].get("photo_query") if scenes else "")
         or script_data.get("title")
-        or "Formula One race car"
+        or "Formula 1 race track"
     )
     hero_fallback = str(
-        (scenes[0].get("fallback_query") if scenes else "") or "Formula One race car track"
+        (scenes[0].get("fallback_query") if scenes else "") or "Formula 1 Grand Prix racing"
     )
 
-    task_specs: dict[str, tuple[str, str]] = {"hero": (hero_query, hero_fallback)}
+    # Task specs: (visual_query, fallback_query, broader_retry_queries)
+    task_specs: dict[str, tuple[str, str, list[str]]] = {
+        "hero": (
+            hero_query,
+            hero_fallback,
+            _build_dynamic_retry_queries(hero_query, topic_context, primary_team_color=primary_team_color),
+        )
+    }
     for idx, sc in enumerate(scenes):
         vq = str(sc.get("visual_query") or sc.get("photo_query") or hero_query).strip()
         fq = str(sc.get("fallback_query") or sc.get("secondary_photo_query") or hero_fallback).strip()
-        task_specs[f"scene_{idx}"] = (vq, fq)
-    for fi, fq in enumerate(FALLBACK_F1_PHOTO_QUERIES[:4]):
-        task_specs[f"safety_{fi}"] = (fq, "")
+        nar = str(sc.get("narration") or sc.get("spoken_text") or "")
+        broader = _build_dynamic_retry_queries(vq, fq, nar, topic_context, primary_team_color=primary_team_color)
+        task_specs[f"scene_{idx}"] = (vq, fq, broader)
+
+    # Randomized broad safety queries (shuffled every run so no static image ever dominates!)
+    shuffled_fallbacks = list(FALLBACK_F1_PHOTO_QUERIES)
+    random.shuffle(shuffled_fallbacks)
+    for fi, fq in enumerate(shuffled_fallbacks[:4]):
+        task_specs[f"safety_{fi}"] = (fq, "", [])
 
     fetched_by_key: dict[str, list[dict[str, Any]]] = {}
     logger.info(
@@ -509,8 +818,15 @@ def fetch_f1_photos_for_script(
     )
     with ThreadPoolExecutor(max_workers=5) as pool:
         future_map = {
-            pool.submit(_search_and_download_scene, vq, fq, 3 if key.startswith("scene_") or key == "hero" else 2): key
-            for key, (vq, fq) in task_specs.items()
+            pool.submit(
+                _search_and_download_scene,
+                vq,
+                fq,
+                3 if key.startswith("scene_") or key == "hero" else 3,
+                global_used_urls,
+                broader,
+            ): key
+            for key, (vq, fq, broader) in task_specs.items()
         }
         try:
             for fut in as_completed(future_map, timeout=55.0):
@@ -521,66 +837,95 @@ def fetch_f1_photos_for_script(
                     logger.debug("Photo fetch task %s failed: %s", key, exc)
                     fetched_by_key[key] = []
         except Exception as exc:
-            logger.warning("Global photo fetch cap reached (%.1fs): %s — proceeding with fetched + cached pool.", time.monotonic() - t0, exc)
+            logger.warning(
+                "Global photo fetch cap reached (%.1fs): %s — proceeding with fetched fresh photos.",
+                time.monotonic() - t0,
+                exc,
+            )
 
-    # Build deduplicated global safety pool (fetched safety queries + cached local photos)
+    # Build randomized safety pool from freshly fetched safety queries (filtered against used_images.json)
     safety_pool: list[dict[str, Any]] = []
     for k, items in fetched_by_key.items():
         if k.startswith("safety_"):
             safety_pool.extend(items)
-    for cached in sorted(PHOTOS_DIR.glob("f1_*.jpg")):
-        if cached.stat().st_size > 15_000:
-            sha1_h, dhash = _compute_image_fingerprint(cached)
-            safety_pool.append(
-                {
-                    "path": cached,
-                    "url": str(cached),
-                    "title": cached.name,
-                    "matched_via": "cached_pool",
-                    "sha1": sha1_h,
-                    "dhash": dhash,
-                }
-            )
+    random.shuffle(safety_pool)
 
-    used_urls: set[str] = set()
-    used_sha1: set[str] = set()
-    used_dhash: set[str] = set()
+    # Track used across BOTH previous videos (used_images.json) and current Short
+    used_urls: set[str] = set(global_used_urls)
+    used_sha1: set[str] = set(global_used_sha1)
+    used_dhash: set[str] = set(global_used_dhash)
+    in_video_urls: set[str] = set()
+    in_video_sha1: set[str] = set()
+    in_video_dhash: set[str] = set()
 
-    def _is_unused(item: dict[str, Any]) -> bool:
+    def _is_globally_unused(item: dict[str, Any]) -> bool:
         return (
             item["url"] not in used_urls
             and item["sha1"] not in used_sha1
             and item["dhash"] not in used_dhash
         )
 
+    def _is_unused_in_this_video(item: dict[str, Any]) -> bool:
+        return (
+            item["url"] not in in_video_urls
+            and item["sha1"] not in in_video_sha1
+            and item["dhash"] not in in_video_dhash
+        )
+
     def _mark_used(item: dict[str, Any]) -> None:
         used_urls.add(item["url"])
         used_sha1.add(item["sha1"])
         used_dhash.add(item["dhash"])
+        in_video_urls.add(item["url"])
+        in_video_sha1.add(item["sha1"])
+        in_video_dhash.add(item["dhash"])
 
-    def _select_unique(preferred: list[dict[str, Any]]) -> dict[str, Any]:
+    selected_items: list[dict[str, Any]] = []
+
+    def _select_unique(preferred: list[dict[str, Any]], retry_queries: list[str]) -> dict[str, Any]:
+        # 1. Prefer an image unused across ALL recent videos AND this video
         for item in preferred:
-            if _is_unused(item):
+            if _is_globally_unused(item):
                 _mark_used(item)
+                selected_items.append(item)
                 return item
+
+        # 2. Live retry with broader driver/team/track/F1 query if preferred hits were empty or already used
+        for rq in retry_queries[:2]:
+            extra = _search_and_download_scene(rq, "", max_downloads=2, skip_urls=used_urls)
+            for item in extra:
+                if _is_globally_unused(item):
+                    item["matched_via"] = f"broader_retry:{rq}"
+                    _mark_used(item)
+                    selected_items.append(item)
+                    return item
+
+        # 3. Pull an unused fresh photo from our shuffled broad F1 safety pool
         for item in safety_pool:
-            if _is_unused(item):
+            if _is_globally_unused(item):
                 _mark_used(item)
+                selected_items.append(item)
                 return item
-        if preferred:
-            return preferred[0]
-        if safety_pool:
-            return random.choice(safety_pool)
-        bg = ensure_backgrounds()["f1_red"]
+
+        # 4. Relax cross-video constraint only if every candidate was previously seen, still keeping 0 in-video repeats
+        for item in preferred + safety_pool:
+            if _is_unused_in_this_video(item):
+                _mark_used(item)
+                selected_items.append(item)
+                return item
+
+        # 5. Absolute last resort if completely offline: themed dark background
+        bgs = ensure_backgrounds()
+        bg = bgs.get(primary_team_color, bgs["f1_red"])
         return {"path": bg, "url": str(bg), "title": bg.name, "matched_via": "fallback_bg", "sha1": "", "dhash": ""}
 
-    hero_item = _select_unique(fetched_by_key.get("hero", []))
+    hero_item = _select_unique(fetched_by_key.get("hero", []), task_specs["hero"][2])
     hero_photo: Path = hero_item["path"]
 
     scene_photos: list[Path] = []
     scene_meta: list[dict[str, Any]] = []
     for idx in range(len(scenes)):
-        picked = _select_unique(fetched_by_key.get(f"scene_{idx}", []))
+        picked = _select_unique(fetched_by_key.get(f"scene_{idx}", []), task_specs[f"scene_{idx}"][2])
         scene_photos.append(picked["path"])
         scene_meta.append(
             {
@@ -598,8 +943,18 @@ def fetch_f1_photos_for_script(
             picked["title"][:64],
         )
 
+    if persist_used and selected_items:
+        total_tracked = store.record_images(selected_items)
+        logger.info(
+            "Updated %s with %d new image(s) (total tracked: %d/%d).",
+            store.path.name,
+            len(selected_items),
+            len(total_tracked),
+            store.max_entries,
+        )
+
     logger.info(
-        "Shorts v4: Locked hero + %d unique scene photos in %.1fs (0 duplicates).",
+        "Shorts v4: Locked hero + %d unique scene photos in %.1fs (0 in-video duplicates).",
         len(scene_photos),
         time.monotonic() - t0,
     )

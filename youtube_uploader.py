@@ -30,6 +30,7 @@ from config import (
     YOUTUBE_SCOPES,
 )
 from history_store import HistoryStore
+from script_writer import normalize_title
 
 logger = logging.getLogger(__name__)
 
@@ -223,12 +224,7 @@ def upload_short(
     if not video_path.exists():
         raise FileNotFoundError(f"Rendered Short not found: {video_path}")
 
-    title = str(metadata["title"]).strip()
-    if not title.lower().endswith("#shorts"):
-        base = title.replace("#f1", "").replace("#F1", "").strip(" -:|,")
-        if len(base) > 51:
-            base = base[:51].rsplit(" ", 1)[0].rstrip(" -:|,")
-        title = f"{base} #shorts"
+    title = normalize_title(str(metadata["title"]))
     description = str(metadata["description"]).strip()
     tags = [str(t).strip() for t in metadata.get("tags", []) if str(t).strip()][:15]
 

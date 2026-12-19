@@ -224,6 +224,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
             rate=TTS_RATE,
             pitch=TTS_PITCH,
             thumbnail_path=thumb_path,
+            persist_used_images=not args.dry_run,
         )
 
         full_metadata = {

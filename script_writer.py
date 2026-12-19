@@ -88,7 +88,11 @@ class F1ShortScript(BaseModel):
     """Complete Shorts v4 scene-by-scene storyboard, visual photo plan, thumbnail hook, and metadata."""
 
     title: str = Field(
-        description="Clickable curiosity-gap YouTube Shorts title strictly under 60 characters, ending with #shorts."
+        description=(
+            "Short, dramatic, high-tension YouTube Shorts title (4-8 punchy words before hashtags) ending with "
+            "#F1 #shorts — focus on drama, rivalry, shock, or bold hooks (e.g. \"Verstappen's Brutal Message to "
+            "McLaren! #F1 #shorts\"). Strictly under 60 characters total."
+        )
     )
     thumbnail_hook: str = Field(
         description="Bold, punchy 3-4 word high-click thumbnail hook text in ALL CAPS (e.g. 'ONLY 6 CARS!', '$100M PHOTOCOPY', '350 KM/H CHAOS')."
@@ -146,12 +150,28 @@ def find_unexplained_jargon(scenes: list[SceneBeat]) -> list[str]:
     return sorted(set(hits))
 
 
+STIFF_TITLE_PATTERNS = (
+    "comments on",
+    "discusses",
+    "explains how",
+    "explains why",
+    "talks about",
+    "speaks about",
+    "a look at",
+    "the story of",
+    "overview of",
+    "analysis of",
+    "shares thoughts on",
+)
+
+
 def normalize_title(title: str) -> str:
-    """Ensure title is strictly under 60 characters and ends cleanly with #shorts."""
+    """Ensure title is short, dramatic, strictly under 60 chars, and ends cleanly with '#F1 #shorts' (no duplicates)."""
     clean = " ".join(title.strip().split())
-    base = re.sub(r"\s*#shorts\b", "", clean, flags=re.IGNORECASE).strip(" -:|,")
-    base = re.sub(r"\s*#f1\b", "", base, flags=re.IGNORECASE).strip(" -:|,")
-    suffix = " #shorts"
+    # Strip any existing #F1, #shorts, #formula1 hashtags anywhere in the title (case-insensitive)
+    base = re.sub(r"(?:^|\s)#(?:f1|shorts|short|formula1)\b", "", clean, flags=re.IGNORECASE)
+    base = " ".join(base.split()).strip(" -:|,")
+    suffix = " #F1 #shorts"
     max_base = MAX_TITLE_LENGTH - len(suffix)
     if len(base) > max_base:
         trimmed = base[:max_base].rsplit(" ", 1)[0].rstrip(" -:|,")
@@ -227,11 +247,23 @@ def validate_script(script: F1ShortScript) -> list[str]:
     if len(unique_queries) < max(4, len(script.scenes) - 1):
         errors.append("Each scene must have a distinct visual_query matching that exact scene's narration.")
 
-    # Check title length (< 60 chars) & #shorts ending
-    if len(script.title.strip()) >= 60:
-        errors.append(f"Title too long ({len(script.title.strip())} chars; must be strictly under 60 chars).")
-    if not script.title.strip().lower().endswith("#shorts"):
-        errors.append("Title must end with '#shorts'.")
+    # Check title length (< 60 chars), dramatic brevity (<= 9 words before hashtags), and '#F1 #shorts' ending
+    title_clean = script.title.strip()
+    if len(title_clean) >= 60:
+        errors.append(f"Title too long ({len(title_clean)} chars; must be strictly under 60 chars).")
+    if not title_clean.endswith("#F1 #shorts"):
+        errors.append("Title must end cleanly with '#F1 #shorts'.")
+    headline_only = re.sub(r"(?:^|\s)#(?:f1|shorts|short|formula1)\b", "", title_clean, flags=re.IGNORECASE).strip()
+    headline_words = count_words(headline_only)
+    if headline_words < 3 or headline_words > 9:
+        errors.append(
+            f"Title headline should be punchy 4-8 words before hashtags (got {headline_words} words: '{headline_only}')."
+        )
+    stiff_hits = [p for p in STIFF_TITLE_PATTERNS if p in headline_only.lower()]
+    if stiff_hits:
+        errors.append(
+            f"Title sounds like a generic news summary ({', '.join(stiff_hits)}); make it shorter and more dramatic."
+        )
 
     clean_tags = [t.strip().lstrip("#") for t in script.tags if t.strip()]
     if not (12 <= len(clean_tags) <= 15):
@@ -284,7 +316,10 @@ async def _write_validated_script_async(topic: dict[str, Any], max_attempts: int
         "8. HIGH-CLICK THUMBNAIL & METADATA:\n"
         "   - `thumbnail_hook`: Bold 3-4 word ALL CAPS hook (e.g. 'ONLY 6 CARS!', '350 KM/H CHAOS').\n"
         "   - `hero_photo_query`: Most dramatic real F1 photo query for the custom thumbnail.\n"
-        "   - `title`: Clickable curiosity-gap title STRICTLY under 60 characters, ending with `#shorts`.\n"
+        "   - `title`: SHORT, DRAMATIC, HIGH-TENSION hook (**4-8 punchy words** before hashtags) ending with `#F1 #shorts` "
+        "(strictly under 60 chars total). Focus on drama, rivalry, shock, betrayal, or bold hooks—NEVER stiff journalistic summaries! "
+        "GOOD: \"Verstappen's Brutal Message to McLaren! #F1 #shorts\", \"The Pit Stop That Ruined Everything #F1 #shorts\". "
+        "BAD: \"Max Verstappen comments on McLaren's recent race pace #F1 #shorts\".\n"
         "   - `description`: SEO-rich 2-sentence casual hook summary + `#f1 #shorts #formula1` + 2-3 topic hashtags.\n"
         "   - `tags`: 12-15 high-volume F1 tags.\n"
         "Return ONLY valid JSON matching the schema."
@@ -309,7 +344,7 @@ async def _write_validated_script_async(topic: dict[str, Any], max_attempts: int
             "- Every scene has a unique, specific `visual_query` matching its exact narration + a broader `fallback_query`.\n"
             "- Include `stat_badge` ONLY on scenes that mention a concrete stat, quote, year, or lap number.\n"
             "- Zero unexplained engineering jargon, zero AI clichés.\n"
-            "- Title strictly under 60 characters ending with `#shorts`, `thumbnail_hook` is 3-4 bold words.\n"
+            "- Title: dramatic 4-8 word hook (no stiff summaries) ending with `#F1 #shorts` (<60 chars total); `thumbnail_hook` is 3-4 bold words.\n"
             "- Final scene loops seamlessly back into Scene 0."
         )
 

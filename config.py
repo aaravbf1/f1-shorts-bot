@@ -20,6 +20,8 @@ AUDIO_DIR = ASSETS_DIR / "audio"
 PHOTOS_DIR = ASSETS_DIR / "photos"
 
 HISTORY_FILE = BASE_DIR / "history.json"
+USED_IMAGES_FILE = BASE_DIR / "used_images.json"
+USED_IMAGES_MAX_ENTRIES = int(os.getenv("USED_IMAGES_MAX_ENTRIES", "150"))
 CLIENT_SECRET_FILE = BASE_DIR / "client_secret.json"
 TOKEN_FILE = BASE_DIR / "token.json"
 
@@ -100,10 +102,10 @@ TARGET_MIN_DURATION_SEC = 42.0
 TARGET_MAX_DURATION_SEC = 55.0
 MAX_HARD_DURATION_SEC = 58.8
 
-# Script guardrails (calibrated for -10% TTS rate + 0.35s pauses across 8-10 1-sentence beats -> ~44-54s)
+# Script guardrails (calibrated for +3% TTS rate + 0.25s pauses across 6-10 scenes -> ~44-54s)
 MIN_WORD_COUNT = 95
 MAX_WORD_COUNT = 128
-MAX_TITLE_LENGTH = 59  # strictly under 60 chars, ending with #shorts
+MAX_TITLE_LENGTH = 59  # strictly under 60 chars, ending with #F1 #shorts
 
 BANNED_JARGON_TERMS = [
     "cfd",

@@ -52,20 +52,20 @@ jobs:
         run: |
           python -u main.py
 
-      - name: Commit and push updated history.json
+      - name: Commit and push updated history.json and used_images.json
         if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git diff --quiet history.json; then
-            echo "No changes to history.json to commit."
+          if git diff --quiet history.json used_images.json; then
+            echo "No changes to history.json or used_images.json to commit."
           else
             git pull --rebase --autostash origin main
-            git add history.json
+            git add history.json used_images.json
             if git diff --cached --quiet; then
-              echo "No staged changes to history.json after rebase."
+              echo "No staged changes after rebase."
             else
-              git commit -m "chore: update F1 Shorts history.json [skip ci]"
+              git commit -m "chore: update F1 Shorts history.json and used_images.json [skip ci]"
               git push origin HEAD:main
             fi
           fi
