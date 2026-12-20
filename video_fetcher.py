@@ -43,6 +43,7 @@ from config import (
 from media_relevance import (
     SegmentEntities,
     build_video_search_queries,
+    ensure_f1_query,
     evaluate_media_candidate,
     extract_segment_entities,
 )
@@ -243,12 +244,15 @@ def _search_pexels_videos(
     """Search Pexels Videos API and apply the strict relevance gate BEFORE accepting any candidate."""
     if not api_key:
         return []
+    enforced_q = ensure_f1_query(query)
+    if not enforced_q:
+        return []
     candidates: list[dict[str, Any]] = []
     try:
         resp = requests.get(
             PEXELS_SEARCH_URL,
             headers={"Authorization": api_key, "User-Agent": USER_AGENT},
-            params={"query": query, "per_page": limit},
+            params={"query": enforced_q, "per_page": limit},
             timeout=(10, VIDEO_HTTP_TIMEOUT_SEC),
         )
         if resp.status_code != 200:
@@ -324,6 +328,9 @@ def _search_pixabay_videos(
     """Search Pixabay Videos API and apply the strict relevance gate BEFORE accepting any candidate."""
     if not api_key:
         return []
+    enforced_q = ensure_f1_query(query)
+    if not enforced_q:
+        return []
     candidates: list[dict[str, Any]] = []
     try:
         resp = requests.get(
@@ -331,7 +338,7 @@ def _search_pixabay_videos(
             headers={"User-Agent": USER_AGENT},
             params={
                 "key": api_key,
-                "q": query,
+                "q": enforced_q,
                 "video_type": "film",
                 "per_page": limit,
                 "safesearch": "true",
@@ -404,6 +411,9 @@ def _search_wikimedia_videos(
     limit: int = 8,
 ) -> list[dict[str, Any]]:
     """Search Wikimedia Commons for freely licensed .webm/.mp4 clips passing the strict relevance gate."""
+    enforced_q = ensure_f1_query(query)
+    if not enforced_q:
+        return []
     candidates: list[dict[str, Any]] = []
     try:
         resp = requests.get(
@@ -414,7 +424,11 @@ def _search_wikimedia_videos(
                 "format": "json",
                 "generator": "search",
                 "gsrnamespace": "6",
-                "gsrsearch": f"{query} filetype:video -goodwood -handshake -animation -gameplay",
+                "gsrsearch": (
+                    f"{enforced_q} filetype:video "
+                    "-nascar -indycar -motogp -rally -drift -street -road -coupe -supercar "
+                    "-goodwood -handshake -animation -gameplay"
+                ),
                 "gsrlimit": str(limit),
                 "prop": "videoinfo",
                 "viprop": "url|size|mime|mediatype|dimensions|duration|derivatives|extmetadata",

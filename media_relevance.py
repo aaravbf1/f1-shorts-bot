@@ -180,51 +180,116 @@ ACTION_KEYWORD_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("start", ("lights out", "race start", "starting grid", "formation lap", "launch")),
 )
 
-# Hard blocklist: Goodwood/handshake, wrong motorsport series, games, animations, monuments, diagrams
+# Hard blocklist: Goodwood/handshake, non-F1 racing series, road/street cars, games, animations, diagrams
 HARD_EXCLUDED_PATTERNS: tuple[str, ...] = (
+    # Goodwood & handshake
     "goodwood",
     "handshake",
     "shaking hands",
     "shaking_hands",
     "festival of speed",
     "festival_of_speed",
-    "formula 07",
-    "formula_07",
-    "autodromo galvez",
-    "autódromo gálvez",
-    "galvez",
-    "gálvez",
+    # Non-F1 racing series
+    "nascar",
+    "stock car",
+    "stock_car",
+    "daytona",
+    "talladega",
+    "cup series",
+    "cup_series",
+    "xfinity",
+    "indycar",
+    "indy 500",
+    "indy_500",
+    "indy500",
+    "motogp",
+    "superbike",
+    "motorcycle",
+    "motorbike",
+    "rally",
+    "wrc",
+    "drift",
+    "drifting",
+    "drag race",
+    "drag_race",
+    "drag racing",
+    "drag_racing",
+    "drag racer",
+    "dragracer",
+    "dragster",
+    "lemans",
+    "le mans",
+    "le_mans",
+    "24 hours",
+    "24_hours",
+    "wec",
+    "gt3",
+    "gt4",
+    "touring car",
+    "touring_car",
+    "btcc",
+    "dtm",
+    "v8 supercar",
+    "v8_supercar",
     "formula e",
     "formula_e",
     "formula-e",
     "formulae",
     "e-prix",
     "eprix",
+    "formula 2",
+    "formula_2",
+    "f2",
+    "formula 3",
+    "formula_3",
+    "f3",
+    "formula 4",
+    "formula_4",
+    "formula 07",
+    "formula_07",
     "formula drift",
     "formula_drift",
     "super formula",
     "super_formula",
     "formula ford",
     "formula_ford",
-    "formula 3",
-    "formula_3",
-    "formula 4",
-    "formula_4",
-    "motogp",
-    "motorcycle",
-    "motorbike",
-    "nascar",
-    "indycar",
-    "rally",
-    "wrc",
-    "dtm",
-    "le mans",
-    "le_mans",
-    "24 hours",
-    "24_hours",
+    "autodromo galvez",
+    "autódromo gálvez",
+    "galvez",
+    "gálvez",
+    "karting",
     "kart",
     "go-kart",
+    "go kart",
     "gokart",
+    "sprint car",
+    "sprint_car",
+    # Road / street cars (block normal Ferrari/McLaren/Mercedes road cars!)
+    "street",
+    "road",
+    "sedan",
+    "suv",
+    "dealer",
+    "showroom",
+    "parking",
+    "supercar",
+    "coupe",
+    "coupé",
+    "convertible",
+    "interior",
+    "dashboard",
+    "license plate",
+    "license_plate",
+    "civilian",
+    "f355",
+    "355 gts",
+    "gts",
+    "gtb",
+    "spider",
+    "spyder",
+    "cabriolet",
+    "roadster",
+    # Toys, models, cartoons, logos, diagrams, non-race artifacts
     "toy",
     "diecast",
     "die-cast",
@@ -327,6 +392,17 @@ HARD_EXCLUDED_PATTERNS: tuple[str, ...] = (
     "drone",
 )
 
+# Explicit F1-only whitelist: EVERY accepted photo/video candidate MUST contain at least one of these terms
+EXPLICIT_F1_WHITELIST_TERMS: tuple[str, ...] = (
+    "formula 1",
+    "formula one",
+    "f1",
+    "grand prix",
+    "f1 car",
+    "formula 1 car",
+    "fia formula one",
+)
+
 GENERIC_STANDALONE_QUERIES: set[str] = {
     "formula 1",
     "formula one",
@@ -336,6 +412,7 @@ GENERIC_STANDALONE_QUERIES: set[str] = {
     "grand prix",
     "motorsport",
     "racing",
+    "pit stop",
     "race track",
     "racing track",
     "f1 car",
@@ -343,6 +420,16 @@ GENERIC_STANDALONE_QUERIES: set[str] = {
     "formula 1 race car",
     "formula 1 race track",
     "formula 1 grand prix",
+    "ferrari",
+    "mercedes",
+    "mclaren",
+    "red bull",
+    "williams",
+    "renault",
+    "alpine",
+    "aston martin",
+    "haas",
+    "sauber",
 }
 
 YEAR_RE = re.compile(r"(?<!\d)(19[5-9]\d|20[0-3]\d)(?!\d)")
@@ -481,6 +568,45 @@ def _is_generic_standalone(q: str) -> bool:
     return (not norm) or (norm in GENERIC_STANDALONE_QUERIES)
 
 
+def ensure_f1_query(query: str) -> str:
+    """Guarantee every image/video search query explicitly includes 'Formula 1', 'F1', or 'Grand Prix'.
+
+    Returns empty string if the query is generic/standalone (e.g., 'race car', 'Ferrari', 'pit stop').
+    """
+    q = _clean_query(query)
+    if not q or _is_generic_standalone(q):
+        return ""
+    low = q.lower()
+    if not any(
+        re.search(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])", low)
+        for term in ("formula 1", "formula one", "f1", "grand prix")
+    ):
+        q = f"{q} Formula 1"
+    if _is_generic_standalone(q):
+        return ""
+    return q
+
+
+def _normalize_metadata_text(raw: str) -> str:
+    """Normalize metadata (splitting camelCase, underscores, and letter-digit joins) for accurate matching."""
+    txt = re.sub(r"<[^>]+>", " ", str(raw or ""))
+    # Split camelCase (e.g. DragRacer -> Drag Racer, IndyCar -> Indy Car)
+    txt = re.sub(r"([a-z])([A-Z])", r"\1 \2", txt)
+    # Split letter->digit boundaries for multi-digit numbers like Indy500 -> Indy 500 (keep F1/F2/F3/GT3 intact)
+    txt = re.sub(r"([A-Za-z]{3,})(\d{2,})", r"\1 \2", txt)
+    txt = txt.replace("_", " ").replace("-", " ").replace("/", " ")
+    return re.sub(r"\s+", " ", txt).strip().lower()
+
+
+def has_explicit_f1_term(metadata_text: str) -> bool:
+    """Return True iff metadata contains an explicit F1 whitelist term."""
+    low = (metadata_text or "").lower()
+    for term in EXPLICIT_F1_WHITELIST_TERMS:
+        if re.search(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])", low):
+            return True
+    return False
+
+
 def _short_event_label(event_or_track: str) -> str:
     """Keep concise searchable track/GP form (e.g. 'Singapore Grand Prix', 'Monza Grand Prix')."""
     return event_or_track.strip()
@@ -508,8 +634,8 @@ def build_photo_query_ladder(entities: SegmentEntities, extra_visual_query: str 
     queries: list[str] = []
 
     def _add(parts: list[str]) -> None:
-        q = _clean_query(" ".join(p for p in parts if p))
-        if not q or _is_generic_standalone(q):
+        q = ensure_f1_query(" ".join(p for p in parts if p))
+        if not q:
             return
         if q.lower() not in {x.lower() for x in queries}:
             queries.append(q)
@@ -581,8 +707,8 @@ def build_tier3_topic_queries(entities: SegmentEntities) -> list[str]:
     queries: list[str] = []
 
     def _add(parts: list[str]) -> None:
-        q = _clean_query(" ".join(p for p in parts if p))
-        if not q or _is_generic_standalone(q):
+        q = ensure_f1_query(" ".join(p for p in parts if p))
+        if not q:
             return
         if q.lower() not in {x.lower() for x in queries}:
             queries.append(q)
@@ -621,8 +747,8 @@ def build_video_search_queries(entities: SegmentEntities) -> list[str]:
     queries: list[str] = []
 
     def _add(parts: list[str]) -> None:
-        q = _clean_query(" ".join(p for p in parts if p))
-        if not q or _is_generic_standalone(q):
+        q = ensure_f1_query(" ".join(p for p in parts if p))
+        if not q:
             return
         if q.lower() not in {x.lower() for x in queries}:
             queries.append(q)
@@ -707,17 +833,27 @@ def evaluate_media_candidate(
 
     # Strip HTML tags from Wikimedia extmetadata descriptions
     clean_desc = re.sub(r"<[^>]+>", " ", desc_str)
-    title_and_file = f"{title_str} {url_str.split('?')[0].split('/')[-1]}"
-    full_meta = f"{title_and_file} {clean_desc} {tags_str}".lower()
+    url_filename = url_str.split("?")[0].split("/")[-1]
+    title_and_file = f"{title_str} {url_filename}"
+    raw_full_meta = f"{title_and_file} {url_str} {clean_desc} {tags_str}".lower()
+    norm_full_meta = _normalize_metadata_text(f"{title_and_file} {url_str} {clean_desc} {tags_str}")
+    combined_meta = f"{raw_full_meta} {norm_full_meta}"
 
-    # 1. Hard excluded patterns (Goodwood, handshake, non-F1 series, toys, animations, maps, etc.)
-    # Use word-boundary matching so substrings like 'graph' in 'photograph' or 'train' in 'drivetrain' never false-trigger!
+    # 1. Hard blacklist: non-F1 racing series (NASCAR, IndyCar, MotoGP, rally, GT, drag, F2/F3/FE, etc.),
+    # road/street cars (street, road, sedan, coupe, supercar, f355, gts, etc.), Goodwood, handshake, logos, etc.
     for pat in HARD_EXCLUDED_PATTERNS:
         pat_re = r"(?<![a-z0-9])" + re.escape(pat) + r"(?![a-z0-9])"
-        if re.search(pat_re, full_meta):
-            return False, f"excluded pattern '{pat}'"
+        if re.search(pat_re, combined_meta):
+            return False, f"excluded non-F1/road-car pattern '{pat}'"
 
-    # 2. Hard Year Block (±year_tolerance max when target year is known)
+    # 2. Strict F1-Only Whitelist: EVERY candidate MUST explicitly mention Formula 1 / Formula One / F1 / Grand Prix
+    if not has_explicit_f1_term(combined_meta):
+        return (
+            False,
+            "missing explicit F1 whitelist term (requires Formula 1 / Formula One / F1 / Grand Prix)",
+        )
+
+    # 3. Hard Year Block (±year_tolerance max when target year is known)
     tol = max(1, int(year_tolerance))
     target_year = entities.effective_year
     if target_year is not None:
@@ -744,12 +880,12 @@ def evaluate_media_candidate(
                     f"hard year block: wrong-era year {older_era[:2]} vs target {target_year}",
                 )
 
-    # 3. Hard Topic Match against segment/topic entities
+    # 4. Hard Topic Match against segment/topic entities
     has_specific_entities = bool(
         entities.effective_event_or_track or entities.all_drivers or entities.all_teams
     )
-    matched = _entity_matches_metadata(entities, full_meta)
-    year_hit = bool(target_year and target_year in extract_years_from_text(full_meta))
+    matched = _entity_matches_metadata(entities, combined_meta)
+    year_hit = bool(target_year and target_year in extract_years_from_text(combined_meta))
 
     if media_type == "video":
         if not has_specific_entities:
@@ -760,19 +896,19 @@ def evaluate_media_candidate(
                 f"no topic match in video metadata (needed event={entities.effective_event_or_track!r}, "
                 f"drivers={entities.all_drivers[:2]}, teams={entities.all_teams[:2]})",
             )
-        return True, f"accepted video ({', '.join(matched)})"
+        return True, f"accepted F1 video ({', '.join(matched)})"
 
-    # Photo relevance gate: accept if specific entity matched OR (exact target year + explicit Formula/F1 context)
+    # Photo relevance gate: accept if specific entity matched OR (exact target year + explicit F1 term)
     if has_specific_entities and not matched:
-        if year_hit and any(kw in full_meta for kw in ("formula 1", "formula one", "f1")):
-            return True, f"accepted photo (year:{target_year} F1)"
+        if year_hit and has_explicit_f1_term(combined_meta):
+            return True, f"accepted F1 photo (year:{target_year} F1)"
         return (
             False,
             f"no topic match in photo metadata (needed event={entities.effective_event_or_track!r}, "
             f"drivers={entities.all_drivers[:2]}, teams={entities.all_teams[:2]})",
         )
 
-    return True, f"accepted photo ({', '.join(matched) if matched else 'topic-aligned'})"
+    return True, f"accepted F1 photo ({', '.join(matched) if matched else 'F1-verified'})"
 
 
 def split_long_scenes_for_visuals(scenes: list[dict[str, Any]], max_words_per_segment: int = 24) -> list[dict[str, Any]]:

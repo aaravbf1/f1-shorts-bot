@@ -40,6 +40,7 @@ from media_relevance import (
     SegmentEntities,
     build_photo_query_ladder,
     build_tier3_topic_queries,
+    ensure_f1_query,
     evaluate_media_candidate,
     extract_segment_entities,
     extract_years_from_text,
@@ -516,18 +517,22 @@ def _search_wikimedia_commons(
     rejections: list[dict[str, str]] | None = None,
     year_tolerance: int = 1,
 ) -> list[dict[str, Any]]:
-    """Query Wikimedia Commons API for high-res (>=800px) real F1 photos passing the strict relevance gate."""
+    """Query Wikimedia Commons API for high-res (>=800px) real F1 photos passing the strict F1-only gate."""
     clean_q = re.sub(r"[^\w\s\-']", " ", query).strip()
-    if not clean_q:
+    enforced_q = ensure_f1_query(clean_q)
+    if not enforced_q:
         return []
-    tokens = [t for t in clean_q.split() if len(t) > 1]
-    subject_kws = _extract_subject_keywords(clean_q)
-    # Negative filters exclude logos, vectors, cartoons, toy/diecast models, maps, and Goodwood handshake photos
-    neg_terms = "-logo -cartoon -toy -diecast -miniature -svg -diagram -map -flag -goodwood -handshake"
+    tokens = [t for t in enforced_q.split() if len(t) > 1]
+    subject_kws = _extract_subject_keywords(enforced_q)
+    # Negative filters exclude non-F1 series, road/street cars, logos, toys, diagrams, and Goodwood handshake
+    neg_terms = (
+        "-nascar -indycar -motogp -rally -drift -street -road -coupe -convertible -supercar "
+        "-logo -cartoon -toy -diecast -miniature -svg -diagram -map -flag -goodwood -handshake"
+    )
 
-    q1 = " ".join(tokens[:6])
+    q1 = " ".join(tokens[:7])
     if not any(tok in q1.lower() for tok in ("f1", "formula", "grand prix")):
-        q1 = f"{q1} F1"
+        q1 = f"{q1} Formula 1"
 
     pages: dict[str, Any] = {}
     try:
@@ -589,12 +594,13 @@ def _search_wikipedia_pageimages(
     rejections: list[dict[str, str]] | None = None,
     year_tolerance: int = 1,
 ) -> list[dict[str, Any]]:
-    """Secondary search using Wikipedia API pageimages, strictly enforcing the Hard Year Block & topic gate."""
+    """Secondary search using Wikipedia API pageimages, strictly enforcing F1-only whitelist & Hard Year Block."""
     clean_q = re.sub(r"[^\w\s\-']", " ", query).strip()
-    if not clean_q:
+    enforced_q = ensure_f1_query(clean_q)
+    if not enforced_q:
         return []
-    subject_kws = _extract_subject_keywords(clean_q)
-    search_str = " ".join(subject_kws[:5]) if subject_kws else clean_q
+    subject_kws = _extract_subject_keywords(enforced_q)
+    search_str = " ".join(subject_kws[:5]) if subject_kws else enforced_q
     try:
         resp = requests.get(
             "https://en.wikipedia.org/w/api.php",
@@ -604,7 +610,7 @@ def _search_wikipedia_pageimages(
                 "generator": "search",
                 "gsrsearch": f"{search_str} Formula One",
                 "gsrlimit": limit,
-                "prop": "pageimages",
+                "prop": "pageimages|description",
                 "piprop": "original|thumbnail",
                 "pithumbsize": 1400,
             },
@@ -622,6 +628,7 @@ def _search_wikipedia_pageimages(
     candidates: list[dict[str, Any]] = []
     for page in pages.values():
         title = str(page.get("title", ""))
+        short_desc = str(page.get("description") or "")
         img_info = page.get("thumbnail") or page.get("original") or {}
         url = str(img_info.get("source") or "")
         w = int(img_info.get("width") or 0)
@@ -638,7 +645,7 @@ def _search_wikipedia_pageimages(
             ok, reason = evaluate_media_candidate(
                 title=title,
                 url=url,
-                description="",
+                description=short_desc,
                 entities=entities,
                 media_type="photo",
                 year_tolerance=year_tolerance,
