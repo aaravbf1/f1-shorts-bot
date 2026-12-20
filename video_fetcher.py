@@ -1,14 +1,14 @@
-"""Tier 1 copyright-safe moving video fetcher & 9:16 FFmpeg normalizer for F1 Shorts.
+"""Tier 1 strict-relevance moving video fetcher & zero-shake 9:16 FFmpeg normalizer.
 
-Sources (in priority order):
-  1. Pexels Videos API (when PEXELS_API_KEY is set)
-  2. Pixabay Videos API (when PIXABAY_API_KEY is set)
-  3. Wikimedia Commons MediaWiki API (freely licensed .webm/.mp4 motorsport clips; no API key required)
-
-Tracks used video URLs/IDs in `used_videos.json` (capped at the last 150 entries) so clips never
-repeat across consecutive Shorts. Every network and FFmpeg call is wrapped in strict timeouts and
-try/except so a single bad clip never crashes a run—unmatched scenes fall back cleanly to Tier 2
-real F1 photos with smooth Ken Burns motion.
+Accuracy First Rule:
+  - Every query is anchored to extracted segment entities (year, drivers, teams, event/track).
+    Never uses generic standalone queries like "Formula 1", "F1", "race car", or "Grand Prix".
+  - Every candidate from Pexels, Pixabay, and Wikimedia Commons MUST pass the strict relevance
+    gate (Hard Year Block ±1 + Hard Topic Match on event/track OR driver/team) BEFORE download.
+  - Whenever no video clip passes the gate, returns no clip for that segment so the pipeline
+    immediately falls back to an exact-topic Tier 2 real F1 photo (never forcing wrong-era video!).
+  - Video clips use ONLY a clean, static center-crop & scale to 1080x1920 at constant 30 fps
+    (zero zoompan, zero pan, zero wobble/shake), muted audio, and smooth trim/loop.
 """
 
 from __future__ import annotations
@@ -17,8 +17,6 @@ import hashlib
 import json
 import logging
 import os
-import random
-import re
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -42,153 +40,45 @@ from config import (
     VIDEOS_DIR,
     ensure_directories,
 )
+from media_relevance import (
+    SegmentEntities,
+    build_video_search_queries,
+    evaluate_media_candidate,
+    extract_segment_entities,
+)
 
 logger = logging.getLogger(__name__)
 
 COMMONS_API_URL = "https://commons.wikimedia.org/w/api.php"
 PEXELS_SEARCH_URL = "https://api.pexels.com/videos/search"
 PIXABAY_SEARCH_URL = "https://pixabay.com/api/videos/"
-USER_AGENT = "F1ShortsEngine/1.0 (https://github.com/aaravbf1/f1-shorts-bot)"
+USER_AGENT = "F1ShortsEngine/2.0 (https://github.com/aaravbf1/f1-shorts-bot)"
 
-# Reject off-topic, Goodwood/handshake, animated, or game clips
-EXCLUDED_VIDEO_PATTERNS = (
-    "goodwood",
-    "handshake",
-    "shaking hands",
-    "shaking_hands",
-    "festival of speed",
-    "festival_of_speed",
-    "animaci",
-    "animation",
-    "cartoon",
-    "3d render",
-    "cgi",
-    "gameplay",
-    "video game",
-    "simulator",
-    "sim racing",
-    "assetto",
-    "gran turismo",
-    "toy",
-    "lego",
-    "rc car",
-    "rc_car",
-    "diecast",
-    "friki",
-    "podcast",
-    "interview",
-    "speech",
-    "bicycle",
-    "cycling",
-    "horse",
-    "boat",
-    "airplane",
-    "train",
-    "drone",
-    "motogp",
-    "motorcycle",
-    "motorbike",
-    "nascar",
-    "rally",
-    "formula e",
-    "formula_e",
-    "formula drift",
-    "formula_drift",
-    "super formula",
-    "super_formula",
-    "kart",
-    "go-kart",
-    "gokart",
-)
+_CFR_FLAG_CACHE: dict[str, list[str]] = {}
 
-MOTORSPORT_REQUIRED_KEYWORDS = (
-    "formula",
-    "f1",
-    "grand prix",
-    "grand_prix",
-    "racing",
-    "race car",
-    "race_car",
-    "racecar",
-    "motorsport",
-    "pit stop",
-    "pit_stop",
-    "pitstop",
-    "pit lane",
-    "pit_lane",
-    "circuit",
-    "track",
-    "speedway",
-    "ferrari",
-    "mclaren",
-    "red bull",
-    "red_bull",
-    "mercedes",
-    "williams",
-    "renault",
-    "monaco",
-    "monza",
-    "silverstone",
-    "spa",
-    "suzuka",
-    "imola",
-    "tyrrell",
-    "sauber",
-    "steering wheel",
-    "helmet",
-    "podium",
-    "checkered",
-)
 
-# Stock-library friendly action queries mapped from scene text
-ACTION_STOCK_MAP: list[tuple[tuple[str, ...], list[str]]] = [
-    (
-        ("pit stop", "pit-stop", "pit lane", "tire", "tyre", "mechanic", "crew", "wheel gun", "box"),
-        ["formula racing pit stop", "race car mechanics garage", "motorsport pit crew"],
-    ),
-    (
-        ("steering wheel", "cockpit", "visor", "helmet", "driver", "g-force", "neck", "sweat", "reaction"),
-        ["racing driver helmet", "race car steering wheel", "motorsport cockpit driver"],
-    ),
-    (
-        ("rain", "wet", "monsoon", "spray", "storm", "weather", "aqua", "spin"),
-        ["race car rain track", "wet racing track speed", "motorsport race car"],
-    ),
-    (
-        ("crash", "wreck", "barrier", "fire", "impact", "safety car", "red flag", "danger"),
-        ["motorsport racing track", "formula race car speed", "racing circuit action"],
-    ),
-    (
-        ("podium", "trophy", "champagne", "champion", "title", "victory", "win", "checkered"),
-        ["motorsport checkered flag", "racing trophy celebration", "race car finish line"],
-    ),
-    (
-        ("overtake", "speed", "straight", "corner", "monaco", "monza", "silverstone", "spa", "suzuka", "grid", "start"),
-        ["formula race car track", "racing car speed circuit", "open wheel race car"],
-    ),
-]
-
-DEFAULT_STOCK_QUERIES = [
-    "formula race car",
-    "motorsport racing track",
-    "race car speed circuit",
-    "racing car pit stop",
-    "open wheel race car",
-    "racing driver helmet",
-]
-
-DEFAULT_WIKIMEDIA_VIDEO_QUERIES = [
-    "Formula One",
-    "Formula 1",
-    "Red Bull Racing Pit Stop",
-    "Grand Prix Formula",
-    "Formula 1 pit",
-    "motorsport racing car",
-]
+def detect_ffmpeg_cfr_flags(ffmpeg_bin: str) -> list[str]:
+    """Return ['-fps_mode', 'cfr'] on FFmpeg 5.1+/6.x/9.x or ['-vsync', 'cfr'] on older FFmpeg."""
+    cached = _CFR_FLAG_CACHE.get(ffmpeg_bin)
+    if cached is not None:
+        return cached
+    try:
+        out = subprocess.run(
+            [ffmpeg_bin, "-hide_banner", "-h", "long"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        help_txt = (out.stdout or "") + (out.stderr or "")
+        flags = ["-fps_mode", "cfr"] if "fps_mode" in help_txt else ["-vsync", "cfr"]
+    except Exception:
+        flags = ["-fps_mode", "cfr"]
+    _CFR_FLAG_CACHE[ffmpeg_bin] = flags
+    return flags
 
 
 class UsedVideosStore:
-    """Cross-video clip tracker backed by used_videos.json (capped at last N entries)."""
+    """Cross-video clip tracker backed by used_videos.json (capped at last 150 entries)."""
 
     def __init__(
         self,
@@ -232,7 +122,6 @@ class UsedVideosStore:
         return []
 
     def get_used_sets(self) -> tuple[set[str], set[str]]:
-        """Return (used_urls, used_ids) for fast duplicate filtering."""
         urls: set[str] = set()
         ids: set[str] = set()
         for entry in self.load_entries():
@@ -276,68 +165,81 @@ class UsedVideosStore:
         return capped
 
 
-def _is_valid_motorsport_video_text(text: str, require_motorsport: bool = True) -> bool:
-    low = (text or "").lower()
-    if any(pat in low for pat in EXCLUDED_VIDEO_PATTERNS):
-        return False
-    if require_motorsport and not any(kw in low for kw in MOTORSPORT_REQUIRED_KEYWORDS):
-        return False
-    return True
+def _extract_extmetadata_text(extmeta: dict[str, Any] | None) -> str:
+    if not isinstance(extmeta, dict):
+        return ""
+    parts: list[str] = []
+    for key in ("ImageDescription", "ObjectName", "Categories", "DateTimeOriginal"):
+        val = extmeta.get(key)
+        if isinstance(val, dict) and val.get("value"):
+            parts.append(str(val["value"]))
+    return " ".join(parts)
 
 
-def extract_video_search_queries(
-    scene: dict[str, Any],
-    topic_context: str = "",
-) -> tuple[list[str], list[str]]:
-    """Extract (stock_queries, wikimedia_queries) tailored to a scene's keywords."""
-    vq = str(scene.get("visual_query") or scene.get("photo_query") or "").strip()
-    fq = str(scene.get("fallback_query") or "").strip()
-    nar = str(scene.get("narration") or scene.get("spoken_text") or "").strip()
-    blob = f"{vq} {fq} {nar} {topic_context}".lower()
+def _pick_wikimedia_video_stream(vi: dict[str, Any]) -> tuple[str, str] | None:
+    """Pick the cleanest downloadable .mp4/.webm URL (<= VIDEO_MAX_BYTES) from Wikimedia videoinfo."""
+    orig_url = str(vi.get("url") or "").strip()
+    orig_mime = str(vi.get("mime") or "").lower()
+    orig_size = int(vi.get("size") or 0)
+    orig_w = int(vi.get("width") or 0)
+    orig_h = int(vi.get("height") or 0)
 
-    # 1. Stock queries for Pexels / Pixabay (broad visual action terms work best)
-    stock_queries: list[str] = []
-    for triggers, queries in ACTION_STOCK_MAP:
-        if any(t in blob for t in triggers):
-            for q in queries:
-                if q not in stock_queries:
-                    stock_queries.append(q)
-    for q in DEFAULT_STOCK_QUERIES:
-        if q not in stock_queries:
-            stock_queries.append(q)
+    if (
+        orig_url
+        and orig_mime in {"video/webm", "video/mp4"}
+        and orig_w >= 480
+        and orig_h >= 360
+        and (0 < orig_size <= VIDEO_MAX_BYTES)
+    ):
+        ext = ".mp4" if orig_mime == "video/mp4" else ".webm"
+        return orig_url, ext
 
-    # 2. Wikimedia Commons queries (specific F1 / team / circuit / pit stop video searches)
-    wiki_queries: list[str] = []
-    # Keep concise alphanumeric keywords from visual_query/fallback_query
-    cleaned_vq = re.sub(r"[^A-Za-z0-9\s]", " ", vq)
-    tokens = [t for t in cleaned_vq.split() if len(t) >= 2]
-    if tokens:
-        short_q = " ".join(tokens[:4])
-        if "formula" not in short_q.lower() and "f1" not in short_q.lower():
-            wiki_queries.append(f"{short_q} Formula 1")
+    derivs = vi.get("derivatives") or []
+    ranked: list[tuple[int, str, str]] = []
+    for d in derivs:
+        src = str(d.get("src") or "").strip()
+        if not src:
+            continue
+        if src.startswith("//"):
+            src = "https:" + src
+        dtype = str(d.get("type") or "").lower()
+        w = int(d.get("width") or 0)
+        h = int(d.get("height") or 0)
+        if w < 480 or h < 360:
+            continue
+        if "webm" in dtype or src.lower().endswith(".webm"):
+            ext = ".webm"
+        elif "mp4" in dtype or src.lower().endswith(".mp4"):
+            ext = ".mp4"
         else:
-            wiki_queries.append(short_q)
+            continue
+        if 640 <= h <= 800:
+            score = 100
+        elif h > 800:
+            score = 80
+        elif 440 <= h < 640:
+            score = 60
+        else:
+            score = 20
+        ranked.append((score, src, ext))
 
-    if any(t in blob for t in ("pit stop", "pit-stop", "pit lane", "tire", "tyre", "mechanic")):
-        wiki_queries.append("Formula One pit stop")
-    if any(t in blob for t in ("start", "grid", "lights out", "formation")):
-        wiki_queries.append("Grand Prix start Formula One")
+    if ranked:
+        ranked.sort(key=lambda x: x[0], reverse=True)
+        return ranked[0][1], ranked[0][2]
 
-    for q in DEFAULT_WIKIMEDIA_VIDEO_QUERIES:
-        if q not in wiki_queries:
-            wiki_queries.append(q)
-
-    return stock_queries[:4], wiki_queries[:4]
+    return None
 
 
 def _search_pexels_videos(
     query: str,
     api_key: str,
+    entities: SegmentEntities,
     skip_urls: set[str],
     skip_ids: set[str],
+    rejections: list[dict[str, str]],
     limit: int = 8,
 ) -> list[dict[str, Any]]:
-    """Search Pexels Videos API for freely licensed HD motorsport clips."""
+    """Search Pexels Videos API and apply the strict relevance gate BEFORE accepting any candidate."""
     if not api_key:
         return []
     candidates: list[dict[str, Any]] = []
@@ -349,22 +251,32 @@ def _search_pexels_videos(
             timeout=(10, VIDEO_HTTP_TIMEOUT_SEC),
         )
         if resp.status_code != 200:
-            logger.debug("Pexels API returned HTTP %d for %r", resp.status_code, query)
             return []
-        data = resp.json()
-        for vid in data.get("videos") or []:
+        for vid in resp.json().get("videos") or []:
             pid = f"pexels:{vid.get('id')}"
+            page_url = str(vid.get("url") or "")
+            slug_title = page_url.rstrip("/").split("/")[-1].replace("-", " ") if page_url else f"Pexels {vid.get('id')}"
             if pid in skip_ids:
+                rejections.append({"source": "pexels", "title": slug_title, "reason": "already in used_videos.json"})
                 continue
             duration = float(vid.get("duration") or 0)
             if duration < 2.0 or duration > 90.0:
-                continue
-            page_url = str(vid.get("url") or "")
-            slug_title = page_url.rstrip("/").split("/")[-1].replace("-", " ") if page_url else query
-            if not _is_valid_motorsport_video_text(f"{slug_title} {query}", require_motorsport=False):
+                rejections.append({"source": "pexels", "title": slug_title, "reason": f"duration {duration:.1f}s out of range"})
                 continue
 
-            # Pick cleanest HD MP4 stream (prefer 720p-1080p so downloads & FFmpeg stay fast)
+            tags_text = " ".join(str(t) for t in (vid.get("tags") or []))
+            ok, reason = evaluate_media_candidate(
+                title=slug_title,
+                url=page_url,
+                description="",
+                tags=tags_text,
+                entities=entities,
+                media_type="video",
+            )
+            if not ok:
+                rejections.append({"source": "pexels", "title": slug_title, "reason": reason})
+                continue
+
             best_file: dict[str, Any] | None = None
             best_score = -1
             for vf in vid.get("video_files") or []:
@@ -377,7 +289,6 @@ def _search_pexels_videos(
                 h = int(vf.get("height") or 0)
                 if w < 480 or h < 480 or max(w, h) > 2560:
                     continue
-                # Prefer portrait or crisp 1080p/720p
                 score = (100 if h >= w else 50) + (40 if 720 <= min(w, h) <= 1080 else 10)
                 if score > best_score:
                     best_score = score
@@ -389,9 +300,10 @@ def _search_pexels_videos(
                     "id": pid,
                     "url": str(best_file["link"]).strip(),
                     "source": "pexels",
-                    "title": slug_title or f"Pexels {vid.get('id')}",
+                    "title": slug_title,
                     "duration": duration,
                     "ext": ".mp4",
+                    "match_reason": reason,
                 }
             )
     except Exception as exc:
@@ -402,11 +314,13 @@ def _search_pexels_videos(
 def _search_pixabay_videos(
     query: str,
     api_key: str,
+    entities: SegmentEntities,
     skip_urls: set[str],
     skip_ids: set[str],
+    rejections: list[dict[str, str]],
     limit: int = 8,
 ) -> list[dict[str, Any]]:
-    """Search Pixabay Videos API for freely licensed motorsport clips."""
+    """Search Pixabay Videos API and apply the strict relevance gate BEFORE accepting any candidate."""
     if not api_key:
         return []
     candidates: list[dict[str, Any]] = []
@@ -424,18 +338,29 @@ def _search_pixabay_videos(
             timeout=(10, VIDEO_HTTP_TIMEOUT_SEC),
         )
         if resp.status_code != 200:
-            logger.debug("Pixabay API returned HTTP %d for %r", resp.status_code, query)
             return []
-        data = resp.json()
-        for hit in data.get("hits") or []:
+        for hit in resp.json().get("hits") or []:
             pid = f"pixabay:{hit.get('id')}"
+            tags = str(hit.get("tags") or "")
+            title = tags or f"Pixabay {hit.get('id')}"
             if pid in skip_ids:
+                rejections.append({"source": "pixabay", "title": title, "reason": "already in used_videos.json"})
                 continue
             duration = float(hit.get("duration") or 0)
             if duration < 2.0 or duration > 90.0:
+                rejections.append({"source": "pixabay", "title": title, "reason": f"duration {duration:.1f}s out of range"})
                 continue
-            tags = str(hit.get("tags") or "")
-            if not _is_valid_motorsport_video_text(f"{tags} {query}", require_motorsport=False):
+
+            ok, reason = evaluate_media_candidate(
+                title=title,
+                url=str(hit.get("pageURL") or ""),
+                description="",
+                tags=tags,
+                entities=entities,
+                media_type="video",
+            )
+            if not ok:
+                rejections.append({"source": "pixabay", "title": title, "reason": reason})
                 continue
 
             videos_obj = hit.get("videos") or {}
@@ -458,9 +383,10 @@ def _search_pixabay_videos(
                     "id": pid,
                     "url": chosen_url,
                     "source": "pixabay",
-                    "title": tags or f"Pixabay {hit.get('id')}",
+                    "title": title,
                     "duration": duration,
                     "ext": ".mp4",
+                    "match_reason": reason,
                 }
             )
     except Exception as exc:
@@ -468,70 +394,15 @@ def _search_pixabay_videos(
     return candidates
 
 
-def _pick_wikimedia_video_stream(vi: dict[str, Any]) -> tuple[str, str] | None:
-    """Pick the cleanest downloadable .mp4/.webm URL (<= VIDEO_MAX_BYTES) from Wikimedia videoinfo."""
-    orig_url = str(vi.get("url") or "").strip()
-    orig_mime = str(vi.get("mime") or "").lower()
-    orig_size = int(vi.get("size") or 0)
-    orig_w = int(vi.get("width") or 0)
-    orig_h = int(vi.get("height") or 0)
-
-    # Prefer original if it's already a cleanly sized .webm or .mp4
-    if (
-        orig_url
-        and orig_mime in {"video/webm", "video/mp4"}
-        and orig_w >= 480
-        and orig_h >= 360
-        and (0 < orig_size <= VIDEO_MAX_BYTES)
-    ):
-        ext = ".mp4" if orig_mime == "video/mp4" else ".webm"
-        return orig_url, ext
-
-    # Otherwise check Wikimedia's smaller VP9/MP4 transcoded derivatives (720p -> 480p -> 1080p)
-    derivs = vi.get("derivatives") or []
-    ranked: list[tuple[int, str, str]] = []
-    for d in derivs:
-        src = str(d.get("src") or "").strip()
-        if not src:
-            continue
-        if src.startswith("//"):
-            src = "https:" + src
-        dtype = str(d.get("type") or "").lower()
-        w = int(d.get("width") or 0)
-        h = int(d.get("height") or 0)
-        if w < 480 or h < 360:
-            continue
-        if "webm" in dtype or src.lower().endswith(".webm"):
-            ext = ".webm"
-        elif "mp4" in dtype or src.lower().endswith(".mp4"):
-            ext = ".mp4"
-        else:
-            continue
-        # Rank 720p highest (fast CI download + sharp), then 480p, then 1080p
-        if 640 <= h <= 800:
-            score = 100
-        elif 440 <= h < 640:
-            score = 80
-        elif h > 800:
-            score = 60
-        else:
-            score = 20
-        ranked.append((score, src, ext))
-
-    if ranked:
-        ranked.sort(key=lambda x: x[0], reverse=True)
-        return ranked[0][1], ranked[0][2]
-
-    return None
-
-
 def _search_wikimedia_videos(
     query: str,
+    entities: SegmentEntities,
     skip_urls: set[str],
     skip_ids: set[str],
+    rejections: list[dict[str, str]],
     limit: int = 8,
 ) -> list[dict[str, Any]]:
-    """Search Wikimedia Commons MediaWiki API for freely licensed .webm/.mp4 motorsport clips."""
+    """Search Wikimedia Commons for freely licensed .webm/.mp4 clips passing the strict relevance gate."""
     candidates: list[dict[str, Any]] = []
     try:
         resp = requests.get(
@@ -545,12 +416,11 @@ def _search_wikimedia_videos(
                 "gsrsearch": f"{query} filetype:video -goodwood -handshake -animation -gameplay",
                 "gsrlimit": str(limit),
                 "prop": "videoinfo",
-                "viprop": "url|size|mime|mediatype|dimensions|duration|derivatives",
+                "viprop": "url|size|mime|mediatype|dimensions|duration|derivatives|extmetadata",
             },
             timeout=(10, VIDEO_HTTP_TIMEOUT_SEC),
         )
         if resp.status_code != 200:
-            logger.debug("Wikimedia video API HTTP %d for %r", resp.status_code, query)
             return []
         pages = list((resp.json().get("query") or {}).get("pages", {}).values())
         for page in pages:
@@ -559,8 +429,7 @@ def _search_wikimedia_videos(
                 continue
             vid = f"wikimedia:{title}"
             if vid in skip_ids:
-                continue
-            if not _is_valid_motorsport_video_text(title, require_motorsport=True):
+                rejections.append({"source": "wikimedia", "title": title, "reason": "already in used_videos.json"})
                 continue
 
             vi_list = page.get("videoinfo") or []
@@ -569,13 +438,29 @@ def _search_wikimedia_videos(
             vi = vi_list[0]
             duration = float(vi.get("duration") or 0)
             if duration < 2.0 or duration > 120.0:
+                rejections.append({"source": "wikimedia", "title": title, "reason": f"duration {duration:.1f}s out of range"})
+                continue
+
+            desc_text = _extract_extmetadata_text(vi.get("extmetadata"))
+            ok, reason = evaluate_media_candidate(
+                title=title,
+                url=str(vi.get("url") or ""),
+                description=desc_text,
+                tags="",
+                entities=entities,
+                media_type="video",
+            )
+            if not ok:
+                rejections.append({"source": "wikimedia", "title": title, "reason": reason})
                 continue
 
             picked = _pick_wikimedia_video_stream(vi)
             if picked is None:
+                rejections.append({"source": "wikimedia", "title": title, "reason": "no downloadable <=35MB .mp4/.webm stream"})
                 continue
             stream_url, ext = picked
             if stream_url in skip_urls:
+                rejections.append({"source": "wikimedia", "title": title, "reason": "URL already in used_videos.json"})
                 continue
 
             candidates.append(
@@ -586,6 +471,7 @@ def _search_wikimedia_videos(
                     "title": title,
                     "duration": duration,
                     "ext": ext,
+                    "match_reason": reason,
                 }
             )
     except Exception as exc:
@@ -610,11 +496,9 @@ def _download_video_clip(
             timeout=(10, timeout_sec),
         ) as resp:
             if resp.status_code != 200:
-                logger.debug("Video download HTTP %d: %s", resp.status_code, url[:80])
                 return None
             content_len = int(resp.headers.get("Content-Length") or 0)
             if content_len > max_bytes:
-                logger.debug("Skipping oversized video (%d bytes > %d): %s", content_len, max_bytes, url[:80])
                 return None
 
             written = 0
@@ -624,7 +508,6 @@ def _download_video_clip(
                         continue
                     written += len(chunk)
                     if written > max_bytes:
-                        logger.debug("Aborted video download exceeding %d bytes: %s", max_bytes, url[:80])
                         part_path.unlink(missing_ok=True)
                         return None
                     f.write(chunk)
@@ -647,19 +530,21 @@ def normalize_clip_to_vertical_9x16(
     ffmpeg_bin: str,
     source_duration: float | None = None,
 ) -> Path | None:
-    """Mute audio, center-crop & scale cleanly to 1080x1920 30fps, and trim/loop to exact duration."""
+    """Zero-shake static center-crop & scale to 1080x1920 at constant 30 fps, muted & duration-matched."""
     dur = max(0.5, float(target_duration))
-    # Skip potential 1.5s intro fade/title cards when source clip is comfortably longer than needed
     start_offset = 0.0
     if source_duration and source_duration > dur + 4.0:
         start_offset = min(2.0, (source_duration - dur) * 0.25)
 
+    # Pure static center-crop + scale with lanczos, constant 30fps (ZERO zoompan/pan/wobble!)
     vf = (
-        f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
+        f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase:flags=lanczos,"
         f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT},"
         f"fps={VIDEO_FPS},"
         f"setsar=1"
     )
+    cfr_flags = detect_ffmpeg_cfr_flags(ffmpeg_bin)
+
     cmd = [
         ffmpeg_bin,
         "-y",
@@ -677,12 +562,15 @@ def normalize_clip_to_vertical_9x16(
             "-an",
             "-vf",
             vf,
+            *cfr_flags,
+            "-r",
+            str(VIDEO_FPS),
             "-c:v",
             "libx264",
             "-preset",
             "ultrafast",
             "-crf",
-            "22",
+            "21",
             "-pix_fmt",
             "yuv420p",
             "-movflags",
@@ -700,53 +588,59 @@ def normalize_clip_to_vertical_9x16(
         if output_mp4.exists() and output_mp4.stat().st_size > 16_384:
             return output_mp4
     except Exception as exc:
-        logger.warning("FFmpeg 9:16 normalization failed for %s: %s", raw_clip.name, exc)
+        logger.warning("FFmpeg 9:16 video normalization failed for %s: %s", raw_clip.name, exc)
         output_mp4.unlink(missing_ok=True)
     return None
 
 
-def _search_tier1_candidates_for_scene(
-    scene: dict[str, Any],
-    topic_context: str,
+def search_strict_videos_for_segment(
+    entities: SegmentEntities,
+    *,
     skip_urls: set[str],
     skip_ids: set[str],
-    pexels_key: str,
-    pixabay_key: str,
-) -> list[dict[str, Any]]:
-    """Query Tier 1 sources in priority order (Pexels -> Pixabay -> Wikimedia Commons)."""
-    stock_queries, wiki_queries = extract_video_search_queries(scene, topic_context)
-    results: list[dict[str, Any]] = []
+    pexels_key: str = "",
+    pixabay_key: str = "",
+) -> tuple[list[dict[str, Any]], list[str], list[dict[str, str]]]:
+    """Search Pexels -> Pixabay -> Wikimedia Commons using entity-anchored queries & strict gate.
+
+    Returns (accepted_candidates, queries_used, rejected_log).
+    """
+    queries = build_video_search_queries(entities)
+    accepted: list[dict[str, Any]] = []
+    rejections: list[dict[str, str]] = []
     seen_ids: set[str] = set()
+
+    if not queries:
+        return accepted, queries, rejections
 
     def _add(items: list[dict[str, Any]]) -> None:
         for it in items:
             vid = it["id"]
             if vid not in seen_ids:
                 seen_ids.add(vid)
-                results.append(it)
+                accepted.append(it)
 
-    # 1. Pexels Videos API (if PEXELS_API_KEY configured)
+    # 1. Wikimedia Commons first for exact historical/F1 event/driver clips (richest real F1 metadata),
+    # plus Pexels & Pixabay when configured—ALL must pass the same strict relevance gate!
     if pexels_key:
-        for q in stock_queries[:2]:
-            _add(_search_pexels_videos(q, pexels_key, skip_urls, skip_ids, limit=6))
-            if len(results) >= 4:
+        for q in queries[:2]:
+            _add(_search_pexels_videos(q, pexels_key, entities, skip_urls, skip_ids, rejections, limit=6))
+            if len(accepted) >= 3:
                 break
 
-    # 2. Pixabay Videos API (if PIXABAY_API_KEY configured)
-    if pixabay_key and len(results) < 4:
-        for q in stock_queries[:2]:
-            _add(_search_pixabay_videos(q, pixabay_key, skip_urls, skip_ids, limit=6))
-            if len(results) >= 4:
+    if pixabay_key and len(accepted) < 3:
+        for q in queries[:2]:
+            _add(_search_pixabay_videos(q, pixabay_key, entities, skip_urls, skip_ids, rejections, limit=6))
+            if len(accepted) >= 3:
                 break
 
-    # 3. Wikimedia Commons MediaWiki API (always available, no key required)
-    if len(results) < 4:
-        for q in wiki_queries[:3]:
-            _add(_search_wikimedia_videos(q, skip_urls, skip_ids, limit=6))
-            if len(results) >= 4:
+    if len(accepted) < 3:
+        for q in queries[:3]:
+            _add(_search_wikimedia_videos(q, entities, skip_urls, skip_ids, rejections, limit=6))
+            if len(accepted) >= 3:
                 break
 
-    return results
+    return accepted, queries, rejections
 
 
 def fetch_and_prepare_scene_videos(
@@ -757,12 +651,13 @@ def fetch_and_prepare_scene_videos(
     *,
     used_videos_store: UsedVideosStore | None = None,
     persist_used: bool = True,
+    diagnostics_out: dict[int, dict[str, Any]] | None = None,
 ) -> dict[int, dict[str, Any]]:
-    """Fetch, deduplicate, download, and normalize Tier 1 moving video clips to 9:16 vertical.
+    """Fetch, strictly verify, download, and normalize Tier 1 moving clips to zero-shake 9:16 30fps.
 
-    Returns a mapping `{scene_idx: {"path": norm_mp4, "source": ..., "title": ..., "url": ..., "id": ...}}`
-    for scenes where a valid moving clip was prepared. Any scene index missing from the returned
-    dict should gracefully fall back to Tier 2 real-photo Ken Burns motion.
+    Only clips matching the segment's specific entities (event/track OR driver/team) AND within ±1
+    year of the target year are accepted. Unmatched segments return no clip so Tier 2 immediately
+    selects an exact-topic real F1 photo.
     """
     ensure_directories()
     t0 = time.monotonic()
@@ -783,52 +678,67 @@ def fetch_and_prepare_scene_videos(
     scenes = script_data.get("scenes") or script_data.get("beats") or []
     topic_context = f"{script_data.get('title', '')} {script_data.get('angle', '')} {script_data.get('topic_slug', '')}"
 
+    entities_by_scene: dict[int, SegmentEntities] = {}
+    for idx, sc in enumerate(scenes):
+        entities_by_scene[idx] = extract_segment_entities(
+            segment_text=str(sc.get("narration") or sc.get("spoken_text") or ""),
+            visual_query=str(sc.get("visual_query") or sc.get("photo_query") or ""),
+            fallback_query=str(sc.get("fallback_query") or ""),
+            topic_context=topic_context,
+        )
+
     logger.info(
-        "Tier 1 Video Pipeline: Searching %d scene(s) via [%s] (%d previously used clips in %s)...",
+        "Tier 1 Strict Video Gate: Checking %d segment(s) via [%s] (%d tracked in %s)...",
         len(scenes),
         " -> ".join(active_sources),
         len(global_used_ids),
         store.path.name,
     )
 
-    # Step 1: Search candidate clips across scenes in parallel (capped cleanly so CI never hangs)
-    candidates_by_scene: dict[int, list[dict[str, Any]]] = {}
+    search_results: dict[int, tuple[list[dict[str, Any]], list[str], list[dict[str, str]]]] = {}
     with ThreadPoolExecutor(max_workers=4) as pool:
         fut_map = {
             pool.submit(
-                _search_tier1_candidates_for_scene,
-                sc,
-                topic_context,
-                global_used_urls,
-                global_used_ids,
-                pexels_key,
-                pixabay_key,
+                search_strict_videos_for_segment,
+                entities_by_scene[idx],
+                skip_urls=global_used_urls,
+                skip_ids=global_used_ids,
+                pexels_key=pexels_key,
+                pixabay_key=pixabay_key,
             ): idx
-            for idx, sc in enumerate(scenes)
+            for idx in range(len(scenes))
         }
         try:
             for fut in as_completed(fut_map, timeout=45.0):
                 idx = fut_map[fut]
                 try:
-                    candidates_by_scene[idx] = fut.result(timeout=1.0)
+                    search_results[idx] = fut.result(timeout=1.0)
                 except Exception as exc:
-                    logger.debug("Tier 1 search failed for scene %d: %s", idx + 1, exc)
-                    candidates_by_scene[idx] = []
+                    logger.debug("Tier 1 search error for segment %d: %s", idx + 1, exc)
+                    search_results[idx] = ([], [], [])
         except Exception as exc:
-            logger.warning("Tier 1 search global timeout reached (%.1fs): %s", time.monotonic() - t0, exc)
+            logger.warning("Tier 1 search cap reached (%.1fs): %s", time.monotonic() - t0, exc)
 
-    # Step 2: Select unique unrepeated clip per scene (0 duplicates in-video AND across used_videos.json)
     used_urls: set[str] = set(global_used_urls)
     used_ids: set[str] = set(global_used_ids)
     chosen_by_scene: dict[int, dict[str, Any]] = {}
 
     for idx in range(len(scenes)):
-        cands = list(candidates_by_scene.get(idx, []))
-        # Slight shuffle among same-tier items so consecutive scenes pick diverse clips
-        if len(cands) > 2:
-            head, tail = cands[:2], cands[2:]
-            random.shuffle(tail)
-            cands = head + tail
+        cands, queries_used, rejections = search_results.get(idx, ([], [], []))
+        if diagnostics_out is not None:
+            diagnostics_out[idx] = {
+                "entities": entities_by_scene[idx].to_dict(),
+                "video_queries": queries_used,
+                "video_rejections": rejections,
+            }
+        for rej in rejections[:3]:
+            logger.info(
+                "  Segment %d video REJECTED [%s] %r -> %s",
+                idx + 1,
+                rej["source"],
+                rej["title"][:56],
+                rej["reason"],
+            )
         for cand in cands:
             if cand["url"] in used_urls or cand["id"] in used_ids:
                 continue
@@ -837,7 +747,6 @@ def fetch_and_prepare_scene_videos(
             chosen_by_scene[idx] = cand
             break
 
-    # Step 3: Download + FFmpeg normalize each chosen clip to muted 1080x1920 30fps matching exact scene duration
     prepared: dict[int, dict[str, Any]] = {}
     verified_records: list[dict[str, Any]] = []
 
@@ -859,11 +768,7 @@ def fetch_and_prepare_scene_videos(
         )
         if norm is None:
             return None
-        return {
-            **cand,
-            "path": norm,
-            "raw_path": raw_path,
-        }
+        return {**cand, "path": norm, "raw_path": raw_path}
 
     if chosen_by_scene:
         with ThreadPoolExecutor(max_workers=3) as pool:
@@ -885,14 +790,15 @@ def fetch_and_prepare_scene_videos(
                             prepared[idx] = res
                             verified_records.append(res)
                             logger.info(
-                                "  Scene %d/%d Tier 1 video locked [%s]: %s",
+                                "  Segment %d/%d Tier 1 video ACCEPTED [%s] (%s): %s",
                                 idx + 1,
                                 len(scenes),
                                 res["source"],
+                                res.get("match_reason", ""),
                                 str(res["title"])[:64],
                             )
                     except Exception as exc:
-                        logger.warning("Tier 1 prepare failed for scene %d (falling back to Tier 2 photo): %s", idx + 1, exc)
+                        logger.warning("Segment %d video prep failed (falling back to Tier 2 exact photo): %s", idx + 1, exc)
             except Exception as exc:
                 logger.warning("Tier 1 download/normalize cap reached (%.1fs): %s", time.monotonic() - t0, exc)
 
@@ -907,7 +813,7 @@ def fetch_and_prepare_scene_videos(
         )
 
     logger.info(
-        "Tier 1 Video Pipeline finished in %.1fs: %d/%d scene(s) using moving video (%d falling back to Tier 2 Ken Burns photo).",
+        "Tier 1 Strict Video Gate finished in %.1fs: %d/%d segment(s) passed video gate (%d routed to Tier 2 exact-topic photo).",
         time.monotonic() - t0,
         len(prepared),
         len(scenes),

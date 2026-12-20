@@ -36,6 +36,13 @@ from config import (
     VIDEO_WIDTH,
     ensure_directories,
 )
+from media_relevance import (
+    SegmentEntities,
+    build_photo_query_ladder,
+    evaluate_media_candidate,
+    extract_segment_entities,
+    extract_years_from_text,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -449,6 +456,17 @@ def _extract_subject_keywords(query: str) -> list[str]:
     return [w for w in words if len(w) >= 3 and w.lower() not in generic]
 
 
+def _extract_photo_extmetadata_text(extmeta: dict[str, Any] | None) -> str:
+    if not isinstance(extmeta, dict):
+        return ""
+    parts: list[str] = []
+    for key in ("ImageDescription", "ObjectName", "Categories", "DateTimeOriginal"):
+        val = extmeta.get(key)
+        if isinstance(val, dict) and val.get("value"):
+            parts.append(str(val["value"]))
+    return " ".join(parts)
+
+
 def _query_wikimedia_raw(gsrsearch: str, limit: int) -> dict[str, Any]:
     resp = requests.get(
         "https://commons.wikimedia.org/w/api.php",
@@ -460,7 +478,7 @@ def _query_wikimedia_raw(gsrsearch: str, limit: int) -> dict[str, Any]:
             "gsrnamespace": 6,
             "gsrlimit": limit,
             "prop": "imageinfo",
-            "iiprop": "url|size|mime",
+            "iiprop": "url|size|mime|extmetadata",
             "iiurlwidth": 1600,
         },
         headers=WIKIMEDIA_HEADERS,
@@ -470,8 +488,14 @@ def _query_wikimedia_raw(gsrsearch: str, limit: int) -> dict[str, Any]:
     return resp.json().get("query", {}).get("pages", {})
 
 
-def _search_wikimedia_commons(query: str, limit: int = 14) -> list[dict[str, Any]]:
-    """Query Wikimedia Commons API for high-res (>=800px) real F1 photos with negative filters & subject relevance."""
+def _search_wikimedia_commons(
+    query: str,
+    limit: int = 14,
+    *,
+    entities: SegmentEntities | None = None,
+    rejections: list[dict[str, str]] | None = None,
+) -> list[dict[str, Any]]:
+    """Query Wikimedia Commons API for high-res (>=800px) real F1 photos passing the strict relevance gate."""
     clean_q = re.sub(r"[^\w\s\-']", " ", query).strip()
     if not clean_q:
         return []
@@ -480,25 +504,19 @@ def _search_wikimedia_commons(query: str, limit: int = 14) -> list[dict[str, Any
     # Negative filters exclude logos, vectors, cartoons, toy/diecast models, maps, and Goodwood handshake photos
     neg_terms = "-logo -cartoon -toy -diecast -miniature -svg -diagram -map -flag -goodwood -handshake"
 
-    # Attempt 1: Specific query (up to 5 focused tokens)
-    q1_tokens = tokens[:5]
-    q1 = " ".join(q1_tokens)
+    q1 = " ".join(tokens[:6])
     if not any(tok in q1.lower() for tok in ("f1", "formula", "grand prix")):
         q1 = f"{q1} F1"
 
     pages: dict[str, Any] = {}
     try:
         pages = _query_wikimedia_raw(f"filetype:bitmap {q1} {neg_terms}", limit=limit)
-        # Attempt 2: If strict AND on 5 words returned <2 hits, relax to top 3 distinctive subject nouns + F1
-        if len(pages) < 2 and len(subject_kws) >= 2:
-            relaxed = " ".join(subject_kws[:3]) + " F1"
-            more_pages = _query_wikimedia_raw(f"filetype:bitmap {relaxed} {neg_terms}", limit=limit)
-            pages.update(more_pages)
     except Exception as exc:
         logger.debug("Wikimedia Commons search failed for '%s': %s", clean_q, exc)
         return []
 
     query_terms = {kw.lower() for kw in subject_kws}
+    target_year = entities.effective_year if entities else None
     candidates: list[dict[str, Any]] = []
     for page in pages.values():
         title = str(page.get("title", ""))
@@ -510,26 +528,50 @@ def _search_wikimedia_commons(query: str, limit: int = 14) -> list[dict[str, Any
         h = int(ii.get("height") or 0)
         mime = str(ii.get("mime") or "").lower()
         url = str(ii.get("thumburl") or ii.get("url") or "")
+        desc_text = _extract_photo_extmetadata_text(ii.get("extmetadata"))
         if not url or not _is_valid_photo_candidate(title, w, h, mime):
+            if rejections is not None and title:
+                rejections.append({"source": "wikimedia", "title": title, "reason": f"invalid size/mime/pattern ({w}x{h} {mime})"})
             continue
+
+        if entities is not None:
+            ok, reason = evaluate_media_candidate(
+                title=title,
+                url=url,
+                description=desc_text,
+                entities=entities,
+                media_type="photo",
+            )
+            if not ok:
+                if rejections is not None:
+                    rejections.append({"source": "wikimedia", "title": title, "reason": reason})
+                continue
+
         title_l = title.lower()
         term_hits = sum(1 for qt in query_terms if qt in title_l)
+        exact_year_bonus = 3500.0 if (target_year and target_year in extract_years_from_text(title)) else 0.0
         aspect = w / max(1, h)
         portrait_bonus = 1.6 if aspect <= 1.15 else (1.2 if aspect <= 1.55 else 0.85)
-        score = (term_hits * 2200.0) + (min(w, 2200) * portrait_bonus)
+        score = exact_year_bonus + (term_hits * 2200.0) + (min(w, 2200) * portrait_bonus)
         candidates.append({"title": title, "url": url, "width": w, "height": h, "score": score})
 
     candidates.sort(key=lambda c: c["score"], reverse=True)
     return candidates
 
 
-def _search_wikipedia_pageimages(query: str, limit: int = 8) -> list[dict[str, Any]]:
-    """Secondary search using Wikipedia API pageimages, strictly filtering for subject keyword relevance."""
+def _search_wikipedia_pageimages(
+    query: str,
+    limit: int = 8,
+    *,
+    entities: SegmentEntities | None = None,
+    rejections: list[dict[str, str]] | None = None,
+) -> list[dict[str, Any]]:
+    """Secondary search using Wikipedia API pageimages, strictly enforcing the Hard Year Block & topic gate."""
     clean_q = re.sub(r"[^\w\s\-']", " ", query).strip()
     if not clean_q:
         return []
     subject_kws = _extract_subject_keywords(clean_q)
-    search_str = " ".join(subject_kws[:4]) if subject_kws else clean_q
+    search_str = " ".join(subject_kws[:5]) if subject_kws else clean_q
     try:
         resp = requests.get(
             "https://en.wikipedia.org/w/api.php",
@@ -553,6 +595,7 @@ def _search_wikipedia_pageimages(query: str, limit: int = 8) -> list[dict[str, A
         return []
 
     query_terms = {kw.lower() for kw in subject_kws}
+    target_year = entities.effective_year if entities else None
     candidates: list[dict[str, Any]] = []
     for page in pages.values():
         title = str(page.get("title", ""))
@@ -564,13 +607,31 @@ def _search_wikipedia_pageimages(query: str, limit: int = 8) -> list[dict[str, A
             continue
         mime = "image/png" if url.lower().endswith(".png") else "image/jpeg"
         if url.lower().endswith(".svg") or not _is_valid_photo_candidate(url + " " + title, w, h, mime):
+            if rejections is not None and title:
+                rejections.append({"source": "wikipedia", "title": title, "reason": "excluded pattern/svg"})
             continue
-        # Require at least 1 real subject keyword hit in page title or image filename so unrelated drivers never match!
+
+        if entities is not None:
+            ok, reason = evaluate_media_candidate(
+                title=title,
+                url=url,
+                description="",
+                entities=entities,
+                media_type="photo",
+            )
+            if not ok:
+                if rejections is not None:
+                    rejections.append({"source": "wikipedia", "title": title, "reason": reason})
+                continue
+
         haystack = f"{title} {url}".lower()
         term_hits = sum(1 for qt in query_terms if qt in haystack)
         if query_terms and term_hits == 0:
             continue
-        candidates.append({"title": title, "url": url, "width": w, "height": h, "score": term_hits * 2000.0 + w})
+        exact_year_bonus = 3500.0 if (target_year and target_year in extract_years_from_text(haystack)) else 0.0
+        candidates.append(
+            {"title": title, "url": url, "width": w, "height": h, "score": exact_year_bonus + term_hits * 2000.0 + w}
+        )
 
     candidates.sort(key=lambda c: c["score"], reverse=True)
     return candidates
@@ -708,48 +769,84 @@ def _search_and_download_scene(
     max_downloads: int = 3,
     skip_urls: set[str] | None = None,
     broader_queries: list[str] | None = None,
+    *,
+    entities: SegmentEntities | None = None,
+    query_ladder: list[str] | None = None,
+    rejections_out: list[dict[str, str]] | None = None,
+    queries_used_out: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    """Search visual_query first (15s cap); retry with fallback_query and broader F1/driver/team queries if needed.
-
-    Automatically skips any candidate URL already present in `skip_urls` (cross-video `used_images.json`).
-    """
-    deadline = time.monotonic() + 15.0
+    """Walk the exact-topic entity query ladder with Hard Year Block & topic relevance gate (18s cap)."""
+    deadline = time.monotonic() + 18.0
     blocked_urls = skip_urls or set()
+    rej_log: list[dict[str, str]] = rejections_out if rejections_out is not None else []
+    used_q_log: list[str] = queries_used_out if queries_used_out is not None else []
 
     def _filter_unseen(cands: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        return [c for c in cands if c.get("url") and c["url"] not in blocked_urls]
+        out: list[dict[str, Any]] = []
+        for c in cands:
+            u = c.get("url")
+            if not u:
+                continue
+            if u in blocked_urls:
+                rej_log.append({"source": "used_images", "title": c.get("title", ""), "reason": "already in used_images.json"})
+                continue
+            out.append(c)
+        return out
 
-    # Tier 1: Ultra-specific visual_query
-    primary_cands = _filter_unseen(_search_wikimedia_commons(visual_query, limit=14))
-    if len(primary_cands) < 2 and time.monotonic() < deadline - 5.0:
-        primary_cands.extend(_filter_unseen(_search_wikipedia_pageimages(visual_query, limit=5)))
+    # Ordered specific query list (entity-anchored ladder first; never standalone generic queries!)
+    ordered_queries: list[tuple[str, str]] = []
+    seen_q: set[str] = set()
 
-    tagged_cands: list[tuple[str, dict[str, Any]]] = [("visual_query", c) for c in primary_cands]
+    def _push_q(label: str, q: str) -> None:
+        qn = " ".join((q or "").split()).strip()
+        if qn and qn.lower() not in seen_q:
+            seen_q.add(qn.lower())
+            ordered_queries.append((label, qn))
 
-    # Tier 2: Broader context-accurate fallback_query if visual_query yielded < 2 fresh candidates
-    if len(primary_cands) < 2 and fallback_query and time.monotonic() < deadline - 3.5:
-        fb_cands = _filter_unseen(_search_wikimedia_commons(fallback_query, limit=12))
-        if len(fb_cands) < 2 and time.monotonic() < deadline - 2.5:
-            fb_cands.extend(_filter_unseen(_search_wikipedia_pageimages(fallback_query, limit=5)))
-        tagged_cands.extend(("fallback_query", c) for c in fb_cands)
+    if query_ladder:
+        for i, lq in enumerate(query_ladder):
+            _push_q(f"ladder_{i + 1}:{lq}", lq)
+    else:
+        if visual_query:
+            _push_q("visual_query", visual_query)
+        if fallback_query:
+            _push_q("fallback_query", fallback_query)
+        for bq in (broader_queries or []):
+            _push_q(f"broader_retry:{bq}", bq)
 
-    # Tier 3: Dynamic broader driver/team/track/F1 retry queries if still short on fresh matches
-    if len(tagged_cands) < max_downloads and broader_queries:
-        for bq in broader_queries:
-            if len(tagged_cands) >= max_downloads + 2 or time.monotonic() >= deadline - 2.0:
+    tagged_cands: list[tuple[str, dict[str, Any]]] = []
+    seen_cand_urls: set[str] = set(blocked_urls)
+
+    for label, q in ordered_queries:
+        if len(tagged_cands) >= max_downloads + 2 or time.monotonic() >= deadline - 2.0:
+            break
+        used_q_log.append(q)
+        cands = _filter_unseen(
+            _search_wikimedia_commons(q, limit=12, entities=entities, rejections=rej_log)
+        )
+        if len(cands) < 2 and time.monotonic() < deadline - 3.5:
+            cands.extend(
+                _filter_unseen(
+                    _search_wikipedia_pageimages(q, limit=5, entities=entities, rejections=rej_log)
+                )
+            )
+        for c in cands:
+            if c["url"] in seen_cand_urls:
+                continue
+            seen_cand_urls.add(c["url"])
+            tagged_cands.append((label, c))
+            if len(tagged_cands) >= max_downloads + 3:
                 break
-            b_cands = _filter_unseen(_search_wikimedia_commons(bq, limit=10))
-            tagged_cands.extend(("broader_retry", c) for c in b_cands[:4])
 
     downloaded_items: list[dict[str, Any]] = []
-    seen_urls: set[str] = set(blocked_urls)
+    dl_seen_urls: set[str] = set(blocked_urls)
     for matched_via, cand in tagged_cands:
         if len(downloaded_items) >= max_downloads or time.monotonic() >= deadline:
             break
         url = cand["url"]
-        if url in seen_urls:
+        if url in dl_seen_urls:
             continue
-        seen_urls.add(url)
+        dl_seen_urls.add(url)
         path = _download_verified_photo(url)
         if path:
             sha1_h, dhash = _compute_image_fingerprint(path)
@@ -772,16 +869,19 @@ def fetch_f1_photos_for_script(
     used_images_store: UsedImagesStore | None = None,
     persist_used: bool = True,
     needed_scene_indices: set[int] | None = None,
+    diagnostics_out: dict[int, dict[str, Any]] | None = None,
 ) -> tuple[Path, list[Path | None], list[dict[str, Any]]]:
-    """Fetch ONE dedicated, unique, unrepeated high-res real F1 photo per needed scene + hero thumbnail.
+    """Fetch exact-topic real F1 photos per needed segment + hero thumbnail with Hard Year Block.
 
-    - Skips any image already recorded in `used_images.json` (by URL, SHA-1, or perceptual dHash)
-      so photos never repeat across consecutive Shorts.
-    - When a scene search finds no fresh valid match, retries with broader dynamic driver/team/track
-      and randomized F1 race-track queries instead of a static fallback photo.
-    - When `needed_scene_indices` is provided, only fetches scene photos for those fallback indices
-      (plus always fetching the hero thumbnail photo), avoiding unnecessary `used_images.json` churn
-      for scenes already rendered with Tier 1 moving video clips.
+    - Uses segment-by-segment entity extraction (`year`, `drivers`, `teams`, `event_or_track`)
+      and queries in strict priority order:
+        1. "{year} {event_or_track} {driver} {team}"
+        2. "{year} {event_or_track} {driver}"
+        3. "{year} {event_or_track}"
+        4. "{driver} {team} {year} F1"
+        5. "{driver} {team} F1"
+    - Enforces Hard Year Block (±1 year) and topic relevance gate on every photo candidate BEFORE download.
+    - Skips any URL/SHA-1/dHash already in `used_images.json` (150-entry cap) and NEVER uses Goodwood handshake.
     """
     ensure_directories()
     t0 = time.monotonic()
@@ -802,10 +902,7 @@ def fetch_f1_photos_for_script(
         script_data.get("hero_photo_query")
         or (scenes[0].get("visual_query") or scenes[0].get("photo_query") if scenes else "")
         or script_data.get("title")
-        or "Formula 1 race track"
-    )
-    hero_fallback = str(
-        (scenes[0].get("fallback_query") if scenes else "") or "Formula 1 Grand Prix racing"
+        or ""
     )
 
     target_indices = (
@@ -814,48 +911,64 @@ def fetch_f1_photos_for_script(
         else {idx for idx in needed_scene_indices if 0 <= idx < len(scenes)}
     )
 
-    # Task specs: (visual_query, fallback_query, broader_retry_queries)
-    task_specs: dict[str, tuple[str, str, list[str]]] = {
-        "hero": (
-            hero_query,
-            hero_fallback,
-            _build_dynamic_retry_queries(hero_query, topic_context, primary_team_color=primary_team_color),
-        )
+    # Extract segment-by-segment entities and build strict ordered photo query ladders
+    hero_entities = extract_segment_entities(
+        segment_text=str(script_data.get("title") or ""),
+        visual_query=hero_query,
+        fallback_query=str(scenes[0].get("fallback_query") if scenes else ""),
+        topic_context=topic_context,
+    )
+    hero_ladder = build_photo_query_ladder(hero_entities, extra_visual_query=hero_query)
+
+    # Task specs: key -> (entities, query_ladder, rejections_list, queries_used_list)
+    task_specs: dict[str, tuple[SegmentEntities, list[str], list[dict[str, str]], list[str]]] = {
+        "hero": (hero_entities, hero_ladder, [], [])
     }
     for idx, sc in enumerate(scenes):
         if idx not in target_indices:
             continue
-        vq = str(sc.get("visual_query") or sc.get("photo_query") or hero_query).strip()
-        fq = str(sc.get("fallback_query") or sc.get("secondary_photo_query") or hero_fallback).strip()
-        nar = str(sc.get("narration") or sc.get("spoken_text") or "")
-        broader = _build_dynamic_retry_queries(vq, fq, nar, topic_context, primary_team_color=primary_team_color)
-        task_specs[f"scene_{idx}"] = (vq, fq, broader)
+        vq = str(sc.get("visual_query") or sc.get("photo_query") or "").strip()
+        fq = str(sc.get("fallback_query") or sc.get("secondary_photo_query") or "").strip()
+        nar = str(sc.get("narration") or sc.get("spoken_text") or "").strip()
+        ent = extract_segment_entities(
+            segment_text=nar,
+            visual_query=vq,
+            fallback_query=fq,
+            topic_context=topic_context,
+        )
+        ladder = build_photo_query_ladder(ent, extra_visual_query=vq)
+        if not ladder and vq:
+            ladder = [vq] + ([fq] if fq else [])
+        task_specs[f"scene_{idx}"] = (ent, ladder, [], [])
 
-    # Randomized broad safety queries (shuffled every run so no static image ever dominates!)
-    shuffled_fallbacks = list(FALLBACK_F1_PHOTO_QUERIES)
-    random.shuffle(shuffled_fallbacks)
-    for fi, fq in enumerate(shuffled_fallbacks[:4]):
-        task_specs[f"safety_{fi}"] = (fq, "", [])
+    # Topic-anchored safety pool using the overall video's entities (same Hard Year Block—never unrelated eras!)
+    topic_pool_ladder = build_photo_query_ladder(hero_entities)
+    if topic_pool_ladder:
+        task_specs["topic_pool"] = (hero_entities, topic_pool_ladder[:4], [], [])
 
     fetched_by_key: dict[str, list[dict[str, Any]]] = {}
     logger.info(
-        "Tier 2 Photo Fallback: Fetching unique narration-matched F1 photos for %d scene(s) + hero (15s cap/scene)...",
+        "Tier 2 Exact-Topic Photos: Fetching gated photos for %d segment(s) + hero (Hard Year Block active)...",
         len(target_indices),
     )
     with ThreadPoolExecutor(max_workers=5) as pool:
         future_map = {
             pool.submit(
                 _search_and_download_scene,
-                vq,
-                fq,
-                3 if key.startswith("scene_") or key == "hero" else 3,
+                "",
+                "",
+                4 if key == "topic_pool" else 3,
                 global_used_urls,
-                broader,
+                None,
+                entities=ent,
+                query_ladder=ladder,
+                rejections_out=rej_list,
+                queries_used_out=q_used,
             ): key
-            for key, (vq, fq, broader) in task_specs.items()
+            for key, (ent, ladder, rej_list, q_used) in task_specs.items()
         }
         try:
-            for fut in as_completed(future_map, timeout=55.0):
+            for fut in as_completed(future_map, timeout=60.0):
                 key = future_map[fut]
                 try:
                     fetched_by_key[key] = fut.result(timeout=1.0)
@@ -864,19 +977,13 @@ def fetch_f1_photos_for_script(
                     fetched_by_key[key] = []
         except Exception as exc:
             logger.warning(
-                "Global photo fetch cap reached (%.1fs): %s — proceeding with fetched fresh photos.",
+                "Global photo fetch cap reached (%.1fs): %s — proceeding with verified photos.",
                 time.monotonic() - t0,
                 exc,
             )
 
-    # Build randomized safety pool from freshly fetched safety queries (filtered against used_images.json)
-    safety_pool: list[dict[str, Any]] = []
-    for k, items in fetched_by_key.items():
-        if k.startswith("safety_"):
-            safety_pool.extend(items)
-    random.shuffle(safety_pool)
+    topic_pool: list[dict[str, Any]] = list(fetched_by_key.get("topic_pool", []))
 
-    # Track used across BOTH previous videos (used_images.json) and current Short
     used_urls: set[str] = set(global_used_urls)
     used_sha1: set[str] = set(global_used_sha1)
     used_dhash: set[str] = set(global_used_dhash)
@@ -908,44 +1015,87 @@ def fetch_f1_photos_for_script(
 
     selected_items: list[dict[str, Any]] = []
 
-    def _select_unique(preferred: list[dict[str, Any]], retry_queries: list[str]) -> dict[str, Any]:
-        # 1. Prefer an image unused across ALL recent videos AND this video
+    def _select_unique(
+        preferred: list[dict[str, Any]],
+        ent: SegmentEntities,
+        ladder: list[str],
+        rej_list: list[dict[str, str]],
+        q_used: list[str],
+    ) -> dict[str, Any]:
+        # 1. Unused across ALL recent videos AND this video
         for item in preferred:
             if _is_globally_unused(item):
                 _mark_used(item)
                 selected_items.append(item)
                 return item
 
-        # 2. Live retry with broader driver/team/track/F1 query if preferred hits were empty or already used
-        for rq in retry_queries[:2]:
-            extra = _search_and_download_scene(rq, "", max_downloads=2, skip_urls=used_urls)
+        # 2. Live retry down remaining ladder queries (still enforcing Hard Year Block!)
+        remaining_q = [q for q in ladder if q not in q_used]
+        if remaining_q:
+            extra = _search_and_download_scene(
+                "",
+                "",
+                max_downloads=2,
+                skip_urls=used_urls,
+                entities=ent,
+                query_ladder=remaining_q[:3],
+                rejections_out=rej_list,
+                queries_used_out=q_used,
+            )
             for item in extra:
                 if _is_globally_unused(item):
-                    item["matched_via"] = f"broader_retry:{rq}"
                     _mark_used(item)
                     selected_items.append(item)
                     return item
 
-        # 3. Pull an unused fresh photo from our shuffled broad F1 safety pool
-        for item in safety_pool:
+        # 3. Pull an unused exact-era photo from our topic-anchored pool
+        for item in topic_pool:
             if _is_globally_unused(item):
                 _mark_used(item)
                 selected_items.append(item)
                 return item
 
-        # 4. Relax cross-video constraint only if every candidate was previously seen, still keeping 0 in-video repeats
-        for item in preferred + safety_pool:
+        # 4. Relax cross-video used_images constraint only if every era-valid photo was previously used,
+        # while keeping 0 in-video duplicates AND still preserving exact era/topic accuracy!
+        for item in preferred + topic_pool:
             if _is_unused_in_this_video(item):
                 _mark_used(item)
                 selected_items.append(item)
                 return item
 
-        # 5. Absolute last resort if completely offline: themed dark background
+        # 5. If every single photo for a hyper-obscure segment failed, try entity-only (driver/team/track)
+        # still respecting Hard Year Block!
+        if ent.effective_year is not None and (ent.all_drivers or ent.all_teams or ent.effective_event_or_track):
+            fallback_ent_queries: list[str] = []
+            if ent.effective_event_or_track:
+                fallback_ent_queries.append(f"{ent.effective_event_or_track} F1")
+            if ent.all_drivers:
+                fallback_ent_queries.append(f"{ent.all_drivers[0]} F1")
+            if ent.all_teams:
+                fallback_ent_queries.append(f"{ent.all_teams[0]} F1")
+            extra2 = _search_and_download_scene(
+                "",
+                "",
+                max_downloads=2,
+                skip_urls=in_video_urls,
+                entities=ent,
+                query_ladder=fallback_ent_queries,
+                rejections_out=rej_list,
+                queries_used_out=q_used,
+            )
+            for item in extra2:
+                if _is_unused_in_this_video(item):
+                    _mark_used(item)
+                    selected_items.append(item)
+                    return item
+
+        # 6. Absolute offline last resort: clean themed dark background (NEVER Goodwood handshake!)
         bgs = ensure_backgrounds()
         bg = bgs.get(primary_team_color, bgs["f1_red"])
         return {"path": bg, "url": str(bg), "title": bg.name, "matched_via": "fallback_bg", "sha1": "", "dhash": ""}
 
-    hero_item = _select_unique(fetched_by_key.get("hero", []), task_specs["hero"][2])
+    h_ent, h_ladder, h_rej, h_qused = task_specs["hero"]
+    hero_item = _select_unique(fetched_by_key.get("hero", []), h_ent, h_ladder, h_rej, h_qused)
     hero_photo: Path = hero_item["path"]
 
     scene_photos: list[Path | None] = []
@@ -955,18 +1105,37 @@ def fetch_f1_photos_for_script(
             scene_photos.append(None)
             scene_meta.append({"scene_index": idx, "matched_via": "tier1_video", "image_title": "", "photo_path": ""})
             continue
-        picked = _select_unique(fetched_by_key.get(f"scene_{idx}", []), task_specs[f"scene_{idx}"][2])
+        s_ent, s_ladder, s_rej, s_qused = task_specs[f"scene_{idx}"]
+        picked = _select_unique(fetched_by_key.get(f"scene_{idx}", []), s_ent, s_ladder, s_rej, s_qused)
         scene_photos.append(picked["path"])
         scene_meta.append(
             {
                 "scene_index": idx,
                 "matched_via": picked["matched_via"],
                 "image_title": picked["title"],
+                "photo_url": picked["url"],
                 "photo_path": str(picked["path"]),
             }
         )
+        if diagnostics_out is not None:
+            entry = diagnostics_out.setdefault(idx, {"entities": s_ent.to_dict()})
+            entry["entities"] = s_ent.to_dict()
+            entry["photo_queries"] = list(s_qused)
+            entry["photo_rejections"] = list(s_rej)
+            entry["selected_type"] = "photo"
+            entry["selected_title"] = picked["title"]
+            entry["selected_url"] = picked["url"]
+            entry["selected_via"] = picked["matched_via"]
+        for rej in s_rej[:3]:
+            logger.info(
+                "  Segment %d photo REJECTED [%s] %r -> %s",
+                idx + 1,
+                rej["source"],
+                rej["title"][:56],
+                rej["reason"],
+            )
         logger.info(
-            "  Scene %d/%d Tier 2 photo locked [%s]: %s",
+            "  Segment %d/%d Tier 2 exact photo ACCEPTED [%s]: %s",
             idx + 1,
             len(scenes),
             picked["matched_via"],
@@ -984,9 +1153,9 @@ def fetch_f1_photos_for_script(
         )
 
     logger.info(
-        "Shorts v4: Locked hero + %d unique scene photos in %.1fs (0 in-video duplicates).",
-        len(scene_photos),
+        "Tier 2 Exact-Topic Photos finished in %.1fs (hero + %d fallback segment(s), 0 in-video duplicates).",
         time.monotonic() - t0,
+        len(target_indices),
     )
     return hero_photo, scene_photos, scene_meta
 

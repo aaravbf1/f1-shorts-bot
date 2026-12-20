@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -26,8 +27,9 @@ from asset_generator import (
     fetch_f1_photos_for_script,
     generate_high_click_thumbnail,
 )
+from media_relevance import split_long_scenes_for_visuals
 from pronunciation import apply_pronunciation_map
-from video_fetcher import fetch_and_prepare_scene_videos
+from video_fetcher import detect_ffmpeg_cfr_flags, fetch_and_prepare_scene_videos
 from config import (
     FFMPEG_TIMEOUT_SEC,
     INTER_BEAT_GAP_SEC,
@@ -1082,31 +1084,120 @@ def _draw_active_subtitle(
             x += ww + space_w
 
 
+def render_smooth_photo_clip_ffmpeg(
+    photo_path: Path,
+    output_mp4: Path,
+    target_duration: float,
+    ffmpeg_bin: str,
+) -> Path | None:
+    """Render a jitter-free 1080x1920 30fps gentle centered zoom-in photo clip via Lanczos 3840w + zoompan.
+
+    Eliminates integer-pixel shaking/jitter by upscaling with Lanczos first, then applying a very
+    gentle centered zoom-in ONLY (zero side-to-side panning, zero direction flips, zero shake).
+    """
+    dur = max(0.5, float(target_duration))
+    total_frames = max(15, int(math.ceil(dur * VIDEO_FPS)) + 2)
+    src_png = output_mp4.with_suffix(".src.png")
+    try:
+        composed = compose_full_bleed_vertical_photo(photo_path, VIDEO_WIDTH, VIDEO_HEIGHT)
+        composed.save(src_png, format="PNG")
+        vf = (
+            "scale=3840:-2:flags=lanczos,"
+            f"zoompan=z='min(zoom+0.0005,1.08)':"
+            "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+            f"d={total_frames}:s={VIDEO_WIDTH}x{VIDEO_HEIGHT}:fps={VIDEO_FPS},"
+            "setsar=1"
+        )
+        cfr_flags = detect_ffmpeg_cfr_flags(ffmpeg_bin)
+        subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-i",
+                str(src_png),
+                "-vf",
+                vf,
+                *cfr_flags,
+                "-r",
+                str(VIDEO_FPS),
+                "-t",
+                f"{dur:.3f}",
+                "-an",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+                "-crf",
+                "21",
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                str(output_mp4),
+            ],
+            capture_output=True,
+            check=True,
+            timeout=FFMPEG_TIMEOUT_SEC,
+        )
+        if output_mp4.exists() and output_mp4.stat().st_size > 8_192:
+            return output_mp4
+    except Exception as exc:
+        logger.warning("FFmpeg smooth zoompan failed for %s (%s); using clean static frame.", photo_path.name, exc)
+        output_mp4.unlink(missing_ok=True)
+    finally:
+        src_png.unlink(missing_ok=True)
+    return None
+
+
 def _build_scene_shots(
     timed_beats: list[TimedBeat],
     prepared_videos: dict[int, dict[str, Any]],
     scene_photo_paths: list[Path | None],
     hero_photo_path: Path,
     total_duration: float,
+    work_dir: Path,
+    ffmpeg_bin: str,
 ) -> list[SceneShot]:
-    """Build 2-tier narration-locked shots: Tier 1 muted 9:16 moving video -> Tier 2 Ken Burns real F1 photo."""
+    """Build zero-shake 2-tier narration-locked shots: Tier 1 static-crop video -> Tier 2 Lanczos zoompan photo."""
     from moviepy import VideoFileClip
 
-    oversize_w = int(VIDEO_WIDTH * 1.12)
-    oversize_h = int(VIDEO_HEIGHT * 1.12)
-    shots: list[SceneShot] = []
-
+    # Pre-render Tier 2 photo segments in parallel via Lanczos-upscaled centered zoompan (zero jitter!)
+    photo_mp4_by_idx: dict[int, Path | None] = {}
+    photo_tasks: list[tuple[int, Path, Path, float]] = []
     for i, beat in enumerate(timed_beats):
-        # Cut switches at the exact start of the next scene's narration so visuals stay 100% locked to voice!
+        if i in prepared_videos:
+            continue
+        seg_start = beat.start if i > 0 else THUMBNAIL_FLASH_SEC
+        seg_end = timed_beats[i + 1].start if i + 1 < len(timed_beats) else total_duration
+        p_path = (
+            scene_photo_paths[i]
+            if i < len(scene_photo_paths) and scene_photo_paths[i] is not None
+            else hero_photo_path
+        )
+        photo_tasks.append((i, p_path, work_dir / f"scene_{i:02d}_photo_zoom.mp4", max(0.5, seg_end - seg_start)))
+
+    if photo_tasks:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            futs = {
+                pool.submit(render_smooth_photo_clip_ffmpeg, p_path, out_mp4, dur, ffmpeg_bin): i
+                for i, p_path, out_mp4, dur in photo_tasks
+            }
+            for fut, idx in futs.items():
+                try:
+                    photo_mp4_by_idx[idx] = fut.result()
+                except Exception:
+                    photo_mp4_by_idx[idx] = None
+
+    shots: list[SceneShot] = []
+    for i, beat in enumerate(timed_beats):
         seg_start = beat.start if i > 0 else THUMBNAIL_FLASH_SEC
         seg_end = timed_beats[i + 1].start if i + 1 < len(timed_beats) else total_duration
 
-        # Tier 1: Real copyright-safe moving video clip (already muted, cropped 1080x1920, duration-matched)
+        # Tier 1: Real exact-topic moving video clip (static center-crop 1080x1920, constant 30fps, muted)
         vid_info = prepared_videos.get(i)
         if vid_info is not None:
             try:
                 vclip = VideoFileClip(str(vid_info["path"]), audio=False)
-                # Sanity-read first frame so any unreadable stream triggers clean Tier 2 photo fallback
                 _ = vclip.get_frame(0.0)
                 shots.append(
                     SceneShot(
@@ -1119,66 +1210,51 @@ def _build_scene_shots(
                 continue
             except Exception as exc:
                 logger.warning(
-                    "Scene %d video clip open failed (%s); falling back to Tier 2 Ken Burns photo.",
+                    "Segment %d Tier 1 video open failed (%s); falling back to Tier 2 exact photo.",
                     i + 1,
                     exc,
                 )
 
-        # Tier 2: Real topic-matched F1 photo with smooth Ken Burns zoom/pan
+        # Tier 2: Real exact-topic F1 photo with silky-smooth Lanczos centered zoom-in ONLY (no pan/shake)
+        zoom_mp4 = photo_mp4_by_idx.get(i)
+        if zoom_mp4 is not None and zoom_mp4.exists():
+            try:
+                pclip = VideoFileClip(str(zoom_mp4), audio=False)
+                _ = pclip.get_frame(0.0)
+                shots.append(
+                    SceneShot(
+                        start=seg_start,
+                        end=seg_end,
+                        kind="photo",
+                        video_clip=pclip,
+                    )
+                )
+                continue
+            except Exception as exc:
+                logger.warning("Segment %d zoompan photo clip open failed (%s); using static frame.", i + 1, exc)
+
+        # Clean static 1080x1920 fallback (zero stutter/jitter if FFmpeg zoompan ever failed)
         p_path = (
             scene_photo_paths[i]
             if i < len(scene_photo_paths) and scene_photo_paths[i] is not None
             else hero_photo_path
         )
-        composed = compose_full_bleed_vertical_photo(p_path, oversize_w, oversize_h)
+        composed = compose_full_bleed_vertical_photo(p_path, VIDEO_WIDTH, VIDEO_HEIGHT)
         shots.append(
             SceneShot(
                 start=seg_start,
                 end=seg_end,
                 kind="photo",
                 image=composed,
-                zoom_in=(i % 2 == 0),
-                pan_dir=(-1 if i % 3 == 0 else (1 if i % 3 == 1 else 0)),
             )
         )
 
     return shots
 
 
-def _render_ken_burns_frame(shot: SceneShot, t: float) -> Image.Image:
-    """Apply smooth slow Ken Burns zoom/pan over a pre-composed full-bleed 1080x1920 F1 photo."""
-    assert shot.image is not None
-    dur = max(0.1, shot.end - shot.start)
-    u = min(1.0, max(0.0, (t - shot.start) / dur))
-    # Smooth ease-in-out
-    u_smooth = u * u * (3.0 - 2.0 * u)
-
-    ow, oh = shot.image.size  # 1210 x 2150 (~1.12x)
-    # Zoom between 1.00x and 1.09x crop window inside oversized source
-    scale = (1.09 - 0.08 * u_smooth) if shot.zoom_in else (1.01 + 0.08 * u_smooth)
-    crop_w = min(ow, int(VIDEO_WIDTH * scale))
-    crop_h = min(oh, int(VIDEO_HEIGHT * scale))
-
-    max_dx = max(0, ow - crop_w)
-    max_dy = max(0, oh - crop_h)
-
-    if shot.pan_dir > 0:
-        cx = int(max_dx * (0.15 + 0.70 * u_smooth))
-    elif shot.pan_dir < 0:
-        cx = int(max_dx * (0.85 - 0.70 * u_smooth))
-    else:
-        cx = max_dx // 2
-
-    cy = int(max_dy * (0.25 + 0.50 * u_smooth))
-    cropped = shot.image.crop((cx, cy, cx + crop_w, cy + crop_h))
-    if cropped.size != (VIDEO_WIDTH, VIDEO_HEIGHT):
-        cropped = cropped.resize((VIDEO_WIDTH, VIDEO_HEIGHT), Image.Resampling.BILINEAR)
-    return cropped
-
-
 def _render_scene_frame(shot: SceneShot, t: float) -> Image.Image:
-    """Render a 1080x1920 RGB frame from either a Tier 1 moving video clip or a Tier 2 Ken Burns photo."""
-    if shot.kind == "video" and shot.video_clip is not None:
+    """Render a zero-shake 1080x1920 RGB frame from a Tier 1 video clip, Tier 2 zoompan clip, or static photo."""
+    if shot.video_clip is not None:
         clip_dur = float(shot.video_clip.duration or 0.1)
         local_t = min(max(0.0, t - shot.start), max(0.0, clip_dur - 1.0 / VIDEO_FPS))
         arr = shot.video_clip.get_frame(local_t)
@@ -1186,9 +1262,10 @@ def _render_scene_frame(shot: SceneShot, t: float) -> Image.Image:
         if img.mode != "RGB":
             img = img.convert("RGB")
         if img.size != (VIDEO_WIDTH, VIDEO_HEIGHT):
-            img = img.resize((VIDEO_WIDTH, VIDEO_HEIGHT), Image.Resampling.BILINEAR)
+            img = img.resize((VIDEO_WIDTH, VIDEO_HEIGHT), Image.Resampling.LANCZOS)
         return img
-    return _render_ken_burns_frame(shot, t)
+    assert shot.image is not None
+    return shot.image.copy()
 
 
 def build_short_video(
@@ -1216,6 +1293,12 @@ def build_short_video(
     primary_color_name = str(script_data.get("primary_team_color", "f1_red"))
     accent_rgb = _resolve_team_rgb(primary_color_name)
     category_label = str(script_data.get("category_label", "Formula 1"))
+
+    # Ensure long scenes are split cleanly into 3-5s visual segments aligned to sentence/clause boundaries
+    raw_scenes = script_data.get("scenes") or script_data.get("beats") or []
+    split_scenes = split_long_scenes_for_visuals(raw_scenes)
+    if len(split_scenes) != len(raw_scenes):
+        script_data = {**script_data, "scenes": split_scenes, "beats": split_scenes}
 
     with tempfile.TemporaryDirectory(prefix="f1_short_build_") as tmp:
         work_dir = Path(tmp)
@@ -1270,13 +1353,15 @@ def build_short_video(
         )
         thumb_frame_np = np.array(Image.open(thumbnail_path).convert("RGB"))
 
-        # 5. Lock each scene's Tier 1 moving clip or Tier 2 Ken Burns photo 1:1 to its exact narration duration
+        # 5. Lock each scene's Tier 1 video clip or Tier 2 smooth Lanczos zoompan photo 1:1 to narration
         scene_shots = _build_scene_shots(
             timed_beats=timed_beats,
             prepared_videos=prepared_videos,
             scene_photo_paths=scene_photo_paths,
             hero_photo_path=hero_photo_path,
             total_duration=total_duration,
+            work_dir=work_dir,
+            ffmpeg_bin=ffmpeg_bin,
         )
         video_shot_count = sum(1 for sh in scene_shots if sh.kind == "video")
         photo_shot_count = sum(1 for sh in scene_shots if sh.kind == "photo")
