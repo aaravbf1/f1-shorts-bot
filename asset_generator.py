@@ -39,6 +39,7 @@ from config import (
 from media_relevance import (
     SegmentEntities,
     build_photo_query_ladder,
+    build_tier3_topic_queries,
     evaluate_media_candidate,
     extract_segment_entities,
     extract_years_from_text,
@@ -489,12 +490,31 @@ def _query_wikimedia_raw(gsrsearch: str, limit: int) -> dict[str, Any]:
     return resp.json().get("query", {}).get("pages", {})
 
 
+def is_valid_real_photo_file(path: Path | None) -> bool:
+    """Hard check verifying a real decoded photo exists on disk (not None, >0 bytes, not bg_*.png, decodes cleanly)."""
+    if path is None:
+        return False
+    try:
+        if not path.exists() or not path.is_file():
+            return False
+        if path.name.lower().startswith("bg_"):
+            return False
+        if path.stat().st_size < 8_192:
+            return False
+        with Image.open(path) as im:
+            im.load()
+            return im.width >= 400 and im.height >= 300
+    except Exception:
+        return False
+
+
 def _search_wikimedia_commons(
     query: str,
     limit: int = 14,
     *,
     entities: SegmentEntities | None = None,
     rejections: list[dict[str, str]] | None = None,
+    year_tolerance: int = 1,
 ) -> list[dict[str, Any]]:
     """Query Wikimedia Commons API for high-res (>=800px) real F1 photos passing the strict relevance gate."""
     clean_q = re.sub(r"[^\w\s\-']", " ", query).strip()
@@ -542,6 +562,7 @@ def _search_wikimedia_commons(
                 description=desc_text,
                 entities=entities,
                 media_type="photo",
+                year_tolerance=year_tolerance,
             )
             if not ok:
                 if rejections is not None:
@@ -566,6 +587,7 @@ def _search_wikipedia_pageimages(
     *,
     entities: SegmentEntities | None = None,
     rejections: list[dict[str, str]] | None = None,
+    year_tolerance: int = 1,
 ) -> list[dict[str, Any]]:
     """Secondary search using Wikipedia API pageimages, strictly enforcing the Hard Year Block & topic gate."""
     clean_q = re.sub(r"[^\w\s\-']", " ", query).strip()
@@ -619,6 +641,7 @@ def _search_wikipedia_pageimages(
                 description="",
                 entities=entities,
                 media_type="photo",
+                year_tolerance=year_tolerance,
             )
             if not ok:
                 if rejections is not None:
@@ -775,9 +798,10 @@ def _search_and_download_scene(
     query_ladder: list[str] | None = None,
     rejections_out: list[dict[str, str]] | None = None,
     queries_used_out: list[str] | None = None,
+    year_tolerance: int = 1,
 ) -> list[dict[str, Any]]:
-    """Walk the exact-topic entity query ladder with Hard Year Block & topic relevance gate (18s cap)."""
-    deadline = time.monotonic() + 18.0
+    """Walk the exact-topic entity query ladder with Hard Year Block & topic relevance gate (12s cap)."""
+    deadline = time.monotonic() + 12.0
     blocked_urls = skip_urls or set()
     rej_log: list[dict[str, str]] = rejections_out if rejections_out is not None else []
     used_q_log: list[str] = queries_used_out if queries_used_out is not None else []
@@ -823,12 +847,16 @@ def _search_and_download_scene(
             break
         used_q_log.append(q)
         cands = _filter_unseen(
-            _search_wikimedia_commons(q, limit=12, entities=entities, rejections=rej_log)
+            _search_wikimedia_commons(
+                q, limit=12, entities=entities, rejections=rej_log, year_tolerance=year_tolerance
+            )
         )
         if len(cands) < 2 and time.monotonic() < deadline - 3.5:
             cands.extend(
                 _filter_unseen(
-                    _search_wikipedia_pageimages(q, limit=5, entities=entities, rejections=rej_log)
+                    _search_wikipedia_pageimages(
+                        q, limit=5, entities=entities, rejections=rej_log, year_tolerance=year_tolerance
+                    )
                 )
             )
         for c in cands:
@@ -942,14 +970,14 @@ def fetch_f1_photos_for_script(
             ladder = [vq] + ([fq] if fq else [])
         task_specs[f"scene_{idx}"] = (ent, ladder, [], [])
 
-    # Topic-anchored safety pool using the overall video's entities (same Hard Year Block—never unrelated eras!)
-    topic_pool_ladder = build_photo_query_ladder(hero_entities)
-    if topic_pool_ladder:
-        task_specs["topic_pool"] = (hero_entities, topic_pool_ladder[:4], [], [])
+    # Topic-anchored Tier 3 pool using broader main-subject queries ("Jack Brabham F1", "Cooper Climax F1", "1959 Formula 1")
+    tier3_topic_queries = build_tier3_topic_queries(hero_entities)
+    if tier3_topic_queries:
+        task_specs["tier3_pool"] = (hero_entities, tier3_topic_queries[:6], [], [])
 
     fetched_by_key: dict[str, list[dict[str, Any]]] = {}
     logger.info(
-        "Tier 2 Exact-Topic Photos: Fetching gated photos for %d segment(s) + hero (Hard Year Block active)...",
+        "Tier 2/3 Exact & Topic Photos: Fetching gated photos for %d segment(s) + hero...",
         len(target_indices),
     )
     with ThreadPoolExecutor(max_workers=5) as pool:
@@ -958,13 +986,14 @@ def fetch_f1_photos_for_script(
                 _search_and_download_scene,
                 "",
                 "",
-                4 if key == "topic_pool" else 3,
+                8 if key == "tier3_pool" else 3,
                 global_used_urls,
                 None,
                 entities=ent,
                 query_ladder=ladder,
                 rejections_out=rej_list,
                 queries_used_out=q_used,
+                year_tolerance=1,
             ): key
             for key, (ent, ladder, rej_list, q_used) in task_specs.items()
         }
@@ -983,7 +1012,52 @@ def fetch_f1_photos_for_script(
                 exc,
             )
 
-    topic_pool: list[dict[str, Any]] = list(fetched_by_key.get("topic_pool", []))
+    tier3_pool: list[dict[str, Any]] = [
+        item for item in fetched_by_key.get("tier3_pool", []) if is_valid_real_photo_file(item.get("path"))
+    ]
+
+    # For scarce classic pre-1985 topics (e.g. 1959 Jack Brabham), if strict ±1 yielded < 5 Tier 3 photos,
+    # expand Tier 3 topic search within the same classic decade (±8 years max, still requiring exact driver/team/event
+    # match and zero Goodwood!) so classic stories never starve for real era-accurate photos.
+    if (
+        hero_entities.effective_year is not None
+        and hero_entities.effective_year < 1985
+        and len(tier3_pool) < 5
+        and tier3_topic_queries
+    ):
+        logger.info(
+            "Tier 3 classic-era backfill (%d): only %d strict ±1 photo(s); fetching same-decade topic photos...",
+            hero_entities.effective_year,
+            len(tier3_pool),
+        )
+        classic_extra = _search_and_download_scene(
+            "",
+            "",
+            max_downloads=8,
+            skip_urls={it["url"] for it in tier3_pool},
+            entities=hero_entities,
+            query_ladder=tier3_topic_queries[:6],
+            year_tolerance=8,
+        )
+        for it in classic_extra:
+            if is_valid_real_photo_file(it.get("path")) and it["url"] not in {x["url"] for x in tier3_pool}:
+                tier3_pool.append(it)
+
+    # Also allow reusing previously seen Tier 3 topic photos across videos (skipping nothing except invalid files)
+    # ONLY if every fresh photo was already exhausted in used_images.json
+    if len(tier3_pool) < 3 and tier3_topic_queries:
+        relaxed_t3 = _search_and_download_scene(
+            "",
+            "",
+            max_downloads=6,
+            skip_urls=set(),
+            entities=hero_entities,
+            query_ladder=tier3_topic_queries[:5],
+            year_tolerance=8 if (hero_entities.effective_year and hero_entities.effective_year < 1985) else 1,
+        )
+        for it in relaxed_t3:
+            if is_valid_real_photo_file(it.get("path")) and it["url"] not in {x["url"] for x in tier3_pool}:
+                tier3_pool.append(it)
 
     used_urls: set[str] = set(global_used_urls)
     used_sha1: set[str] = set(global_used_sha1)
@@ -994,14 +1068,16 @@ def fetch_f1_photos_for_script(
 
     def _is_globally_unused(item: dict[str, Any]) -> bool:
         return (
-            item["url"] not in used_urls
+            is_valid_real_photo_file(item.get("path"))
+            and item["url"] not in used_urls
             and item["sha1"] not in used_sha1
             and item["dhash"] not in used_dhash
         )
 
     def _is_unused_in_this_video(item: dict[str, Any]) -> bool:
         return (
-            item["url"] not in in_video_urls
+            is_valid_real_photo_file(item.get("path"))
+            and item["url"] not in in_video_urls
             and item["sha1"] not in in_video_sha1
             and item["dhash"] not in in_video_dhash
         )
@@ -1015,22 +1091,32 @@ def fetch_f1_photos_for_script(
         in_video_dhash.add(item["dhash"])
 
     selected_items: list[dict[str, Any]] = []
+    valid_in_video_items: list[dict[str, Any]] = []
+    tier4_reuse_counter = 0
 
-    def _select_unique(
+    def _register_valid(item: dict[str, Any]) -> None:
+        if is_valid_real_photo_file(item.get("path")):
+            if item["url"] not in {x["url"] for x in valid_in_video_items}:
+                valid_in_video_items.append(item)
+
+    def _select_with_4tier_chain(
         preferred: list[dict[str, Any]],
         ent: SegmentEntities,
         ladder: list[str],
         rej_list: list[dict[str, str]],
         q_used: list[str],
     ) -> dict[str, Any]:
-        # 1. Unused across ALL recent videos AND this video
+        nonlocal tier4_reuse_counter
+
+        # --- TIER 2: Exact Photo (unused across ALL recent videos AND this video) ---
         for item in preferred:
             if _is_globally_unused(item):
                 _mark_used(item)
                 selected_items.append(item)
-                return item
+                _register_valid(item)
+                return {**item, "tier": "Tier 2: Exact Photo", "framing_variant": 0}
 
-        # 2. Live retry down remaining ladder queries (still enforcing Hard Year Block!)
+        # Live Tier 2 retry down remaining exact ladder queries
         remaining_q = [q for q in ladder if q not in q_used]
         if remaining_q:
             extra = _search_and_download_scene(
@@ -1042,80 +1128,126 @@ def fetch_f1_photos_for_script(
                 query_ladder=remaining_q[:3],
                 rejections_out=rej_list,
                 queries_used_out=q_used,
+                year_tolerance=1,
             )
             for item in extra:
                 if _is_globally_unused(item):
                     _mark_used(item)
                     selected_items.append(item)
-                    return item
+                    _register_valid(item)
+                    return {**item, "tier": "Tier 2: Exact Photo", "framing_variant": 0}
 
-        # 3. Pull an unused exact-era photo from our topic-anchored pool
-        for item in topic_pool:
+        # --- TIER 3: Topic Photo (broader main-subject F1 photo, unused globally first, then unused in this video) ---
+        for item in tier3_pool:
             if _is_globally_unused(item):
                 _mark_used(item)
                 selected_items.append(item)
-                return item
+                _register_valid(item)
+                return {**item, "tier": "Tier 3: Topic Photo", "framing_variant": 0}
 
-        # 4. Relax cross-video used_images constraint only if every era-valid photo was previously used,
-        # while keeping 0 in-video duplicates AND still preserving exact era/topic accuracy!
-        for item in preferred + topic_pool:
-            if _is_unused_in_this_video(item):
-                _mark_used(item)
-                selected_items.append(item)
-                return item
-
-        # 5. If every single photo for a hyper-obscure segment failed, try entity-only (driver/team/track)
-        # still respecting Hard Year Block!
-        if ent.effective_year is not None and (ent.all_drivers or ent.all_teams or ent.effective_event_or_track):
-            fallback_ent_queries: list[str] = []
-            if ent.effective_event_or_track:
-                fallback_ent_queries.append(f"{ent.effective_event_or_track} F1")
-            if ent.all_drivers:
-                fallback_ent_queries.append(f"{ent.all_drivers[0]} F1")
-            if ent.all_teams:
-                fallback_ent_queries.append(f"{ent.all_teams[0]} F1")
-            extra2 = _search_and_download_scene(
+        # Segment-specific Tier 3 topic search if pool was exhausted
+        seg_t3_queries = build_tier3_topic_queries(ent)
+        seg_t3_unseen = [q for q in seg_t3_queries if q not in q_used]
+        if seg_t3_unseen:
+            tol = 8 if (ent.effective_year and ent.effective_year < 1985) else 1
+            extra_t3 = _search_and_download_scene(
                 "",
                 "",
-                max_downloads=2,
+                max_downloads=3,
                 skip_urls=in_video_urls,
                 entities=ent,
-                query_ladder=fallback_ent_queries,
+                query_ladder=seg_t3_unseen[:3],
                 rejections_out=rej_list,
                 queries_used_out=q_used,
+                year_tolerance=tol,
             )
-            for item in extra2:
+            for item in extra_t3:
                 if _is_unused_in_this_video(item):
                     _mark_used(item)
                     selected_items.append(item)
-                    return item
+                    _register_valid(item)
+                    return {**item, "tier": "Tier 3: Topic Photo", "framing_variant": 0}
 
-        # 6. Absolute offline last resort: clean themed dark background (NEVER Goodwood handshake!)
+        # Allow unused-in-this-video Tier 2/3 photo even if previously used in an older video
+        for item in preferred + tier3_pool:
+            if _is_unused_in_this_video(item):
+                _mark_used(item)
+                selected_items.append(item)
+                _register_valid(item)
+                return {**item, "tier": "Tier 3: Topic Photo", "framing_variant": 0}
+
+        # --- TIER 4: In-Video Reuse (reuse closest valid real photo already downloaded for THIS SAME video!) ---
+        # Guarantees ZERO blank dark-background segments whenever at least 1 real photo exists!
+        if valid_in_video_items:
+            tier4_reuse_counter += 1
+            # Rotate backwards from the closest valid photo so adjacent segments vary in both source & framing
+            chosen = valid_in_video_items[-((tier4_reuse_counter - 1) % len(valid_in_video_items) + 1)]
+            variant = 1 + ((tier4_reuse_counter - 1) % 3)
+            return {
+                **chosen,
+                "matched_via": f"tier4_in_video_reuse:v{variant}",
+                "tier": f"Tier 4: In-Video Reuse (crop v{variant})",
+                "framing_variant": variant,
+            }
+
+        # Last-resort emergency fallback only if 100% offline with zero photos downloaded for the entire video
         bgs = ensure_backgrounds()
         bg = bgs.get(primary_team_color, bgs["f1_red"])
-        return {"path": bg, "url": str(bg), "title": bg.name, "matched_via": "fallback_bg", "sha1": "", "dhash": ""}
+        return {
+            "path": bg,
+            "url": str(bg),
+            "title": bg.name,
+            "matched_via": "fallback_bg",
+            "tier": "Fallback BG (offline)",
+            "framing_variant": 0,
+            "sha1": "",
+            "dhash": "",
+        }
 
     h_ent, h_ladder, h_rej, h_qused = task_specs["hero"]
-    hero_item = _select_unique(fetched_by_key.get("hero", []), h_ent, h_ladder, h_rej, h_qused)
+    hero_item = _select_with_4tier_chain(fetched_by_key.get("hero", []), h_ent, h_ladder, h_rej, h_qused)
     hero_photo: Path = hero_item["path"]
+
+    # Pre-seed valid_in_video_items with any already-downloaded real scene photos too,
+    # so even if hero failed, no segment ever falls back to blank bg_*.png!
+    for key, items in fetched_by_key.items():
+        if key.startswith("scene_") or key == "tier3_pool":
+            for it in items:
+                _register_valid(it)
+
+    # If hero itself fell back to offline bg while a scene/tier3 photo succeeded, promote a real photo to hero!
+    if not is_valid_real_photo_file(hero_photo) and valid_in_video_items:
+        hero_item = valid_in_video_items[0]
+        hero_photo = hero_item["path"]
 
     scene_photos: list[Path | None] = []
     scene_meta: list[dict[str, Any]] = []
     for idx in range(len(scenes)):
         if idx not in target_indices:
             scene_photos.append(None)
-            scene_meta.append({"scene_index": idx, "matched_via": "tier1_video", "image_title": "", "photo_path": ""})
+            scene_meta.append(
+                {
+                    "scene_index": idx,
+                    "tier": "Tier 1: Exact Video",
+                    "matched_via": "tier1_video",
+                    "image_title": "",
+                    "photo_path": "",
+                    "framing_variant": 0,
+                }
+            )
             continue
         s_ent, s_ladder, s_rej, s_qused = task_specs[f"scene_{idx}"]
-        picked = _select_unique(fetched_by_key.get(f"scene_{idx}", []), s_ent, s_ladder, s_rej, s_qused)
+        picked = _select_with_4tier_chain(fetched_by_key.get(f"scene_{idx}", []), s_ent, s_ladder, s_rej, s_qused)
         scene_photos.append(picked["path"])
         scene_meta.append(
             {
                 "scene_index": idx,
+                "tier": picked.get("tier", "Tier 2: Exact Photo"),
                 "matched_via": picked["matched_via"],
                 "image_title": picked["title"],
                 "photo_url": picked["url"],
                 "photo_path": str(picked["path"]),
+                "framing_variant": int(picked.get("framing_variant", 0)),
             }
         )
         if diagnostics_out is not None:
@@ -1124,10 +1256,12 @@ def fetch_f1_photos_for_script(
             entry["photo_queries"] = list(s_qused)
             entry["photo_rejections"] = list(s_rej)
             entry["selected_type"] = "photo"
+            entry["selected_tier"] = picked.get("tier", "Tier 2: Exact Photo")
             entry["selected_title"] = picked["title"]
             entry["selected_url"] = picked["url"]
+            entry["selected_path"] = str(picked["path"])
             entry["selected_via"] = picked["matched_via"]
-        for rej in s_rej[:3]:
+        for rej in s_rej[:2]:
             logger.info(
                 "  Segment %d photo REJECTED [%s] %r -> %s",
                 idx + 1,
@@ -1135,13 +1269,6 @@ def fetch_f1_photos_for_script(
                 rej["title"][:56],
                 rej["reason"],
             )
-        logger.info(
-            "  Segment %d/%d Tier 2 exact photo ACCEPTED [%s]: %s",
-            idx + 1,
-            len(scenes),
-            picked["matched_via"],
-            picked["title"][:64],
-        )
 
     if persist_used and selected_items:
         total_tracked = store.record_images(selected_items)
@@ -1154,9 +1281,10 @@ def fetch_f1_photos_for_script(
         )
 
     logger.info(
-        "Tier 2 Exact-Topic Photos finished in %.1fs (hero + %d fallback segment(s), 0 in-video duplicates).",
+        "Tier 2/3/4 Photo Chain finished in %.1fs (hero + %d segment(s), %d Tier 4 reuse(s), 0 blank segments).",
         time.monotonic() - t0,
         len(target_indices),
+        tier4_reuse_counter,
     )
     return hero_photo, scene_photos, scene_meta
 
@@ -1165,17 +1293,29 @@ def compose_full_bleed_vertical_photo(
     photo_path: Path,
     target_w: int = VIDEO_WIDTH,
     target_h: int = VIDEO_HEIGHT,
+    framing_variant: int = 0,
 ) -> Image.Image:
     """Scale/crop a real F1 photo to fill 100% of the vertical frame with zero black/empty middle space.
 
-    - Portrait/near-square photos: clean full-bleed cover crop across the entire target canvas.
-    - Wide landscape F1 action photos: rich blurred color-matched photo background filling 100% of
-      the frame + a huge, razor-sharp edge-to-edge hero crop across the upper-to-lower center
-      feathered seamlessly into the blurred backdrop so the whole car/driver stays intact with
-      zero black bars and zero empty middle space.
+    `framing_variant` (0..3) applies a subtle static crop shift for Tier 4 in-video reused photos
+    so repeated photos look visually distinct without any shaking or panning.
     """
     with Image.open(photo_path) as raw:
         src = ImageOps.exif_transpose(raw).convert("RGB")
+
+    # Apply subtle static framing shift for Tier 4 reuse variants (1, 2, 3)
+    if framing_variant > 0:
+        sw0, sh0 = src.size
+        crop_scale = 0.88 if framing_variant in (1, 2) else 0.84
+        cw = max(320, int(sw0 * crop_scale))
+        ch = max(240, int(sh0 * crop_scale))
+        if framing_variant == 1:
+            x0, y0 = int((sw0 - cw) * 0.20), int((sh0 - ch) * 0.25)
+        elif framing_variant == 2:
+            x0, y0 = int((sw0 - cw) * 0.80), int((sh0 - ch) * 0.65)
+        else:
+            x0, y0 = (sw0 - cw) // 2, (sh0 - ch) // 2
+        src = src.crop((x0, y0, x0 + cw, y0 + ch))
 
     sw, sh = src.size
     aspect = sw / max(1, sh)

@@ -123,7 +123,7 @@ TEAM_ALIASES: dict[str, tuple[str, ...]] = {
     "Minardi": ("minardi",),
     "Arrows": ("arrows",),
     "Ligier": ("ligier",),
-    "Cooper": ("cooper", "cooper climax", "cooper-climax"),
+    "Cooper": ("cooper climax", "cooper-climax", "cooper"),
     "Maserati": ("maserati",),
     "Vanwall": ("vanwall",),
     "Matra": ("matra",),
@@ -145,7 +145,7 @@ EVENT_TRACK_ALIASES: dict[str, tuple[str, ...]] = {
     "Saudi Arabian Grand Prix": ("saudi arabian grand prix", "jeddah", "saudi"),
     "Australian Grand Prix": ("australian grand prix", "melbourne", "albert park", "adelaide", "australian gp"),
     "Canadian Grand Prix": ("canadian grand prix", "montreal", "gilles villeneuve", "canadian gp"),
-    "United States Grand Prix": ("united states grand prix", "us grand prix", "austin", "cota", "circuit of the americas"),
+    "United States Grand Prix": ("united states grand prix", "us grand prix", "sebring", "austin", "cota", "circuit of the americas"),
     "Miami Grand Prix": ("miami grand prix", "miami gp", "miami"),
     "Las Vegas Grand Prix": ("las vegas grand prix", "las vegas gp", "las vegas"),
     "Azerbaijan Grand Prix Baku": ("azerbaijan grand prix", "baku", "azerbaijan gp"),
@@ -314,6 +314,10 @@ HARD_EXCLUDED_PATTERNS: tuple[str, ...] = (
     "petronas_towers",
     "ilham aliyev",
     "opening ceremony",
+    "grand prix de rome",
+    "painting",
+    "engraving",
+    "lithograph",
     "bicycle",
     "cycling",
     "horse",
@@ -563,6 +567,49 @@ def build_photo_query_ladder(entities: SegmentEntities, extra_visual_query: str 
     return queries
 
 
+def build_tier3_topic_queries(entities: SegmentEntities) -> list[str]:
+    """Build Tier 3 broader topic-accurate photo queries matching the video's main subject.
+
+    Examples: "Jack Brabham F1", "Cooper Climax F1", "1959 Formula 1", "Jack Brabham Formula One".
+    Never emits standalone generic queries ("Formula 1" alone, "race car") or Goodwood.
+    """
+    year = str(entities.effective_year) if entities.effective_year else ""
+    event = _short_event_label(entities.effective_event_or_track)
+    drivers = entities.all_drivers
+    teams = entities.all_teams
+
+    queries: list[str] = []
+
+    def _add(parts: list[str]) -> None:
+        q = _clean_query(" ".join(p for p in parts if p))
+        if not q or _is_generic_standalone(q):
+            return
+        if q.lower() not in {x.lower() for x in queries}:
+            queries.append(q)
+
+    for drv in drivers[:2]:
+        _add([drv, "F1"])
+        _add([drv, "Formula One"])
+        if year:
+            _add([year, drv])
+    for tm in teams[:2]:
+        if tm.lower() == "cooper":
+            _add(["Cooper Climax F1"])
+        _add([tm, "F1"])
+        _add([tm, "Formula One"])
+        if year:
+            _add([year, tm, "F1"])
+    if event:
+        _add([event, "F1"])
+        if year:
+            _add([year, event])
+    if year:
+        _add([year, "Formula 1"])
+        _add([year, "Formula One Grand Prix"])
+
+    return queries
+
+
 def build_video_search_queries(entities: SegmentEntities) -> list[str]:
     """Build strictly entity-anchored video queries (NEVER standalone 'Formula 1' / 'race car')."""
     year = str(entities.effective_year) if entities.effective_year else ""
@@ -641,16 +688,17 @@ def evaluate_media_candidate(
     tags: str = "",
     entities: SegmentEntities,
     media_type: str = "video",  # "video" or "photo"
+    year_tolerance: int = 1,
 ) -> tuple[bool, str]:
     """Strict relevance gate applied BEFORE downloading any video clip or photo.
 
     Returns (accepted: bool, reason: str).
     - Hard blocklist: blocks Goodwood, handshake, Formula 07, other racing series, toys, diagrams, etc.
     - Hard Year Block: if segment/video has a specific year (e.g. 2019), REJECTS any candidate whose
-      title/filename/description/tags mentions a different 4-digit year > ±1 year off (e.g. 198x, 199x, 200x).
+      title/filename/description/tags mentions a different 4-digit year > ±year_tolerance off.
     - Hard Topic Match:
       * Video clips MUST match the specific event_or_track OR driver/team (no generic/unrelated footage!).
-      * Photos MUST match at least one specific entity (event_or_track, driver, team) when entities exist.
+      * Photos MUST match at least one specific entity (event_or_track, driver, team, or target year).
     """
     title_str = str(title or "")
     url_str = str(url or "")
@@ -669,30 +717,27 @@ def evaluate_media_candidate(
         if re.search(pat_re, full_meta):
             return False, f"excluded pattern '{pat}'"
 
-    # 2. Hard Year Block (±1 year max when target year is known)
+    # 2. Hard Year Block (±year_tolerance max when target year is known)
+    tol = max(1, int(year_tolerance))
     target_year = entities.effective_year
     if target_year is not None:
-        # Check title/filename years strictly first, then description years
         title_years = extract_years_from_text(title_and_file)
         desc_years = extract_years_from_text(f"{clean_desc} {tags_str}")
-        all_years = title_years or desc_years
 
         if title_years:
-            # Reject if ANY year in the title/filename is out of the ±1 era window (blocks e.g. '1997 car in 2019')
-            out_of_era = [y for y in title_years if abs(y - target_year) > 1]
+            out_of_era = [y for y in title_years if abs(y - target_year) > tol]
             if out_of_era:
                 return (
                     False,
-                    f"hard year block: title has {out_of_era}, target is {target_year} (±1 max)",
+                    f"hard year block: title has {out_of_era}, target is {target_year} (±{tol} max)",
                 )
         elif desc_years:
-            # Reject if description mentions years and NONE match within ±1, or mentions an older-era car/race year
-            if not any(abs(y - target_year) <= 1 for y in desc_years):
+            if not any(abs(y - target_year) <= tol for y in desc_years):
                 return (
                     False,
-                    f"hard year block: metadata has {desc_years[:3]}, target is {target_year} (±1 max)",
+                    f"hard year block: metadata has {desc_years[:3]}, target is {target_year} (±{tol} max)",
                 )
-            older_era = [y for y in desc_years if y < target_year - 1]
+            older_era = [y for y in desc_years if y < target_year - tol]
             if older_era and not any(y == target_year for y in desc_years):
                 return (
                     False,
@@ -704,6 +749,7 @@ def evaluate_media_candidate(
         entities.effective_event_or_track or entities.all_drivers or entities.all_teams
     )
     matched = _entity_matches_metadata(entities, full_meta)
+    year_hit = bool(target_year and target_year in extract_years_from_text(full_meta))
 
     if media_type == "video":
         if not has_specific_entities:
@@ -716,8 +762,10 @@ def evaluate_media_candidate(
             )
         return True, f"accepted video ({', '.join(matched)})"
 
-    # Photo relevance gate
+    # Photo relevance gate: accept if specific entity matched OR (exact target year + explicit Formula/F1 context)
     if has_specific_entities and not matched:
+        if year_hit and any(kw in full_meta for kw in ("formula 1", "formula one", "f1")):
+            return True, f"accepted photo (year:{target_year} F1)"
         return (
             False,
             f"no topic match in photo metadata (needed event={entities.effective_event_or_track!r}, "

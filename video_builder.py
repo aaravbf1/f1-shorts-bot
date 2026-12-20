@@ -26,6 +26,7 @@ from asset_generator import (
     ensure_all_assets,
     fetch_f1_photos_for_script,
     generate_high_click_thumbnail,
+    is_valid_real_photo_file,
 )
 from media_relevance import split_long_scenes_for_visuals
 from pronunciation import apply_pronunciation_map
@@ -1089,6 +1090,7 @@ def render_smooth_photo_clip_ffmpeg(
     output_mp4: Path,
     target_duration: float,
     ffmpeg_bin: str,
+    framing_variant: int = 0,
 ) -> Path | None:
     """Render a jitter-free 1080x1920 30fps gentle centered zoom-in photo clip via Lanczos 3840w + zoompan.
 
@@ -1099,7 +1101,9 @@ def render_smooth_photo_clip_ffmpeg(
     total_frames = max(15, int(math.ceil(dur * VIDEO_FPS)) + 2)
     src_png = output_mp4.with_suffix(".src.png")
     try:
-        composed = compose_full_bleed_vertical_photo(photo_path, VIDEO_WIDTH, VIDEO_HEIGHT)
+        composed = compose_full_bleed_vertical_photo(
+            photo_path, VIDEO_WIDTH, VIDEO_HEIGHT, framing_variant=framing_variant
+        )
         composed.save(src_png, format="PNG")
         vf = (
             "scale=3840:-2:flags=lanczos,"
@@ -1153,34 +1157,113 @@ def _build_scene_shots(
     timed_beats: list[TimedBeat],
     prepared_videos: dict[int, dict[str, Any]],
     scene_photo_paths: list[Path | None],
+    scene_match_meta: list[dict[str, Any]],
     hero_photo_path: Path,
     total_duration: float,
     work_dir: Path,
     ffmpeg_bin: str,
 ) -> list[SceneShot]:
-    """Build zero-shake 2-tier narration-locked shots: Tier 1 static-crop video -> Tier 2 Lanczos zoompan photo."""
+    """Build bulletproof zero-blank, zero-shake 4-tier shots with hard pre-render media verification."""
     from moviepy import VideoFileClip
 
-    # Pre-render Tier 2 photo segments in parallel via Lanczos-upscaled centered zoompan (zero jitter!)
+    total_n = len(timed_beats)
+
+    # Gather every verified real decoded photo in this video (for hard Tier 4 rescue if any segment is broken/blank)
+    verified_pool: list[tuple[Path, str]] = []
+    seen_pool_paths: set[str] = set()
+    for j, sp in enumerate(scene_photo_paths):
+        if is_valid_real_photo_file(sp):
+            assert sp is not None
+            key = str(sp.resolve())
+            if key not in seen_pool_paths:
+                seen_pool_paths.add(key)
+                url = str(scene_match_meta[j].get("photo_url") or sp) if j < len(scene_match_meta) else str(sp)
+                verified_pool.append((sp, url))
+    if is_valid_real_photo_file(hero_photo_path):
+        key = str(hero_photo_path.resolve())
+        if key not in seen_pool_paths:
+            seen_pool_paths.add(key)
+            verified_pool.append((hero_photo_path, str(hero_photo_path)))
+
+    # Step A: Validate Tier 1 video clips upfront; any missing/0-byte/unreadable clip immediately falls back to photo!
+    valid_video_clips: dict[int, tuple[Any, str, str]] = {}
+    for i in range(total_n):
+        vid_info = prepared_videos.get(i)
+        if vid_info is None:
+            continue
+        vpath = Path(vid_info["path"])
+        try:
+            if not vpath.exists() or os.path.getsize(vpath) <= 0:
+                raise RuntimeError("video file missing or 0 bytes")
+            vclip = VideoFileClip(str(vpath), audio=False)
+            _ = vclip.get_frame(0.0)
+            src_label = f"Tier 1: Exact Video ({vid_info.get('source', 'video')})"
+            src_ref = str(vid_info.get("url") or vpath)
+            valid_video_clips[i] = (vclip, src_label, src_ref)
+        except Exception as exc:
+            logger.warning(
+                "Pre-render guard caught invalid Tier 1 video on Segment %d/%d (%s); rescuing with photo fallback.",
+                i + 1,
+                total_n,
+                exc,
+            )
+
+    # Step B: Hard pre-render guard on every photo segment — NEVER allow None, missing, 0-byte, corrupt, or bg_*.png!
+    resolved_photos: dict[int, tuple[Path, int, str, str]] = {}  # idx -> (path, framing_variant, tier_label, src_ref)
+    guard_reuse_idx = 0
+    for i in range(total_n):
+        if i in valid_video_clips:
+            continue
+        meta = scene_match_meta[i] if i < len(scene_match_meta) else {}
+        cand_path = scene_photo_paths[i] if i < len(scene_photo_paths) else None
+        variant = int(meta.get("framing_variant", 0))
+        tier_label = str(meta.get("tier") or "Tier 2: Exact Photo")
+        src_ref = str(meta.get("photo_url") or cand_path or "")
+
+        if is_valid_real_photo_file(cand_path):
+            assert cand_path is not None
+            resolved_photos[i] = (cand_path, variant, tier_label, src_ref)
+        elif verified_pool:
+            guard_reuse_idx += 1
+            rescue_path, rescue_url = verified_pool[(i + guard_reuse_idx - 1) % len(verified_pool)]
+            rescue_variant = 1 + ((guard_reuse_idx - 1) % 3)
+            rescue_tier = f"Tier 4: In-Video Reuse (crop v{rescue_variant})"
+            logger.warning(
+                "Pre-render guard rescued Segment %d/%d from empty/blank media -> %s (%s)",
+                i + 1,
+                total_n,
+                rescue_tier,
+                rescue_path.name,
+            )
+            resolved_photos[i] = (rescue_path, rescue_variant, rescue_tier, rescue_url)
+            if i < len(scene_match_meta):
+                scene_match_meta[i]["tier"] = rescue_tier
+                scene_match_meta[i]["matched_via"] = f"tier4_guard_reuse:v{rescue_variant}"
+                scene_match_meta[i]["photo_path"] = str(rescue_path)
+                scene_match_meta[i]["photo_url"] = rescue_url
+                scene_match_meta[i]["image_title"] = rescue_path.name
+        else:
+            # Offline emergency only (zero real photos anywhere)
+            resolved_photos[i] = (hero_photo_path, 0, "Fallback BG (offline)", str(hero_photo_path))
+
+    # Step C: Pre-render all verified photo segments in parallel via Lanczos 3840w + centered zoompan (zero jitter!)
     photo_mp4_by_idx: dict[int, Path | None] = {}
-    photo_tasks: list[tuple[int, Path, Path, float]] = []
+    photo_tasks: list[tuple[int, Path, Path, float, int]] = []
     for i, beat in enumerate(timed_beats):
-        if i in prepared_videos:
+        if i in valid_video_clips:
             continue
         seg_start = beat.start if i > 0 else THUMBNAIL_FLASH_SEC
-        seg_end = timed_beats[i + 1].start if i + 1 < len(timed_beats) else total_duration
-        p_path = (
-            scene_photo_paths[i]
-            if i < len(scene_photo_paths) and scene_photo_paths[i] is not None
-            else hero_photo_path
+        seg_end = timed_beats[i + 1].start if i + 1 < total_n else total_duration
+        p_path, variant, _, _ = resolved_photos[i]
+        photo_tasks.append(
+            (i, p_path, work_dir / f"scene_{i:02d}_photo_zoom.mp4", max(0.5, seg_end - seg_start), variant)
         )
-        photo_tasks.append((i, p_path, work_dir / f"scene_{i:02d}_photo_zoom.mp4", max(0.5, seg_end - seg_start)))
 
     if photo_tasks:
         with ThreadPoolExecutor(max_workers=3) as pool:
             futs = {
-                pool.submit(render_smooth_photo_clip_ffmpeg, p_path, out_mp4, dur, ffmpeg_bin): i
-                for i, p_path, out_mp4, dur in photo_tasks
+                pool.submit(render_smooth_photo_clip_ffmpeg, p_path, out_mp4, dur, ffmpeg_bin, variant): i
+                for i, p_path, out_mp4, dur, variant in photo_tasks
             }
             for fut, idx in futs.items():
                 try:
@@ -1188,66 +1271,34 @@ def _build_scene_shots(
                 except Exception:
                     photo_mp4_by_idx[idx] = None
 
+    # Step D: Assemble verified SceneShots and emit exact '[Segment X/N] OK -> <tier> -> <source>' audit log!
     shots: list[SceneShot] = []
     for i, beat in enumerate(timed_beats):
         seg_start = beat.start if i > 0 else THUMBNAIL_FLASH_SEC
-        seg_end = timed_beats[i + 1].start if i + 1 < len(timed_beats) else total_duration
+        seg_end = timed_beats[i + 1].start if i + 1 < total_n else total_duration
 
-        # Tier 1: Real exact-topic moving video clip (static center-crop 1080x1920, constant 30fps, muted)
-        vid_info = prepared_videos.get(i)
-        if vid_info is not None:
-            try:
-                vclip = VideoFileClip(str(vid_info["path"]), audio=False)
-                _ = vclip.get_frame(0.0)
-                shots.append(
-                    SceneShot(
-                        start=seg_start,
-                        end=seg_end,
-                        kind="video",
-                        video_clip=vclip,
-                    )
-                )
-                continue
-            except Exception as exc:
-                logger.warning(
-                    "Segment %d Tier 1 video open failed (%s); falling back to Tier 2 exact photo.",
-                    i + 1,
-                    exc,
-                )
+        if i in valid_video_clips:
+            vclip, tier_lbl, src_ref = valid_video_clips[i]
+            shots.append(SceneShot(start=seg_start, end=seg_end, kind="video", video_clip=vclip))
+            logger.info("[Segment %d/%d] OK -> %s -> %s", i + 1, total_n, tier_lbl, src_ref)
+            continue
 
-        # Tier 2: Real exact-topic F1 photo with silky-smooth Lanczos centered zoom-in ONLY (no pan/shake)
+        p_path, variant, tier_lbl, src_ref = resolved_photos[i]
         zoom_mp4 = photo_mp4_by_idx.get(i)
-        if zoom_mp4 is not None and zoom_mp4.exists():
+        if zoom_mp4 is not None and zoom_mp4.exists() and os.path.getsize(zoom_mp4) > 0:
             try:
                 pclip = VideoFileClip(str(zoom_mp4), audio=False)
                 _ = pclip.get_frame(0.0)
-                shots.append(
-                    SceneShot(
-                        start=seg_start,
-                        end=seg_end,
-                        kind="photo",
-                        video_clip=pclip,
-                    )
-                )
+                shots.append(SceneShot(start=seg_start, end=seg_end, kind="photo", video_clip=pclip))
+                logger.info("[Segment %d/%d] OK -> %s -> %s", i + 1, total_n, tier_lbl, src_ref)
                 continue
             except Exception as exc:
-                logger.warning("Segment %d zoompan photo clip open failed (%s); using static frame.", i + 1, exc)
+                logger.warning("Segment %d zoompan clip decode failed (%s); using clean static frame.", i + 1, exc)
 
-        # Clean static 1080x1920 fallback (zero stutter/jitter if FFmpeg zoompan ever failed)
-        p_path = (
-            scene_photo_paths[i]
-            if i < len(scene_photo_paths) and scene_photo_paths[i] is not None
-            else hero_photo_path
-        )
-        composed = compose_full_bleed_vertical_photo(p_path, VIDEO_WIDTH, VIDEO_HEIGHT)
-        shots.append(
-            SceneShot(
-                start=seg_start,
-                end=seg_end,
-                kind="photo",
-                image=composed,
-            )
-        )
+        # Clean static 1080x1920 fallback (guaranteed real photo, zero stutter/jitter, zero blank screen!)
+        composed = compose_full_bleed_vertical_photo(p_path, VIDEO_WIDTH, VIDEO_HEIGHT, framing_variant=variant)
+        shots.append(SceneShot(start=seg_start, end=seg_end, kind="photo", image=composed))
+        logger.info("[Segment %d/%d] OK -> %s [static] -> %s", i + 1, total_n, tier_lbl, src_ref)
 
     return shots
 
@@ -1353,11 +1404,12 @@ def build_short_video(
         )
         thumb_frame_np = np.array(Image.open(thumbnail_path).convert("RGB"))
 
-        # 5. Lock each scene's Tier 1 video clip or Tier 2 smooth Lanczos zoompan photo 1:1 to narration
+        # 5. Lock each scene's Tier 1 video clip or Tier 2/3/4 smooth Lanczos zoompan photo 1:1 to narration
         scene_shots = _build_scene_shots(
             timed_beats=timed_beats,
             prepared_videos=prepared_videos,
             scene_photo_paths=scene_photo_paths,
+            scene_match_meta=scene_match_meta,
             hero_photo_path=hero_photo_path,
             total_duration=total_duration,
             work_dir=work_dir,
