@@ -289,6 +289,26 @@ class UsedImagesStore:
     ) -> None:
         self.path = path
         self.max_entries = max(50, max_entries)
+        self._ensure_file()
+
+    def _ensure_file(self) -> None:
+        """Gracefully initialize used_images.json if missing, empty, or malformed."""
+        try:
+            if not self.path.exists() or self.path.stat().st_size == 0:
+                self._write_entries([])
+                return
+            json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            self._write_entries([])
+
+    def _write_entries(self, entries: list[dict[str, Any]]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = self.path.with_suffix(".json.tmp")
+        tmp_path.write_text(
+            json.dumps({"images": entries}, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(tmp_path, self.path)
 
     def load_entries(self) -> list[dict[str, Any]]:
         try:
@@ -342,13 +362,7 @@ class UsedImagesStore:
             existing_urls.add(url)
 
         capped = entries[-self.max_entries :]
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = self.path.with_suffix(".json.tmp")
-        tmp_path.write_text(
-            json.dumps({"images": capped}, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
-        os.replace(tmp_path, self.path)
+        self._write_entries(capped)
         return capped
 
 # Google Fonts static bold/extrabold TTF URLs (OFL licensed)

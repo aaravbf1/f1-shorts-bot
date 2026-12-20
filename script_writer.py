@@ -168,8 +168,8 @@ STIFF_TITLE_PATTERNS = (
 def normalize_title(title: str) -> str:
     """Ensure title is short, dramatic, strictly under 60 chars, and ends cleanly with '#F1 #shorts' (no duplicates)."""
     clean = " ".join(title.strip().split())
-    # Strip any existing #F1, #shorts, #formula1 hashtags anywhere in the title (case-insensitive)
-    base = re.sub(r"(?:^|\s)#(?:f1|shorts|short|formula1)\b", "", clean, flags=re.IGNORECASE)
+    # Strip any existing #F1, #shorts, #formula1 hashtags anywhere in the title (even if glued together)
+    base = re.sub(r"#(?:f1|shorts|short|formula1)\b", "", clean, flags=re.IGNORECASE)
     base = " ".join(base.split()).strip(" -:|,")
     suffix = " #F1 #shorts"
     max_base = MAX_TITLE_LENGTH - len(suffix)
@@ -253,7 +253,7 @@ def validate_script(script: F1ShortScript) -> list[str]:
         errors.append(f"Title too long ({len(title_clean)} chars; must be strictly under 60 chars).")
     if not title_clean.endswith("#F1 #shorts"):
         errors.append("Title must end cleanly with '#F1 #shorts'.")
-    headline_only = re.sub(r"(?:^|\s)#(?:f1|shorts|short|formula1)\b", "", title_clean, flags=re.IGNORECASE).strip()
+    headline_only = re.sub(r"#(?:f1|shorts|short|formula1)\b", "", title_clean, flags=re.IGNORECASE).strip()
     headline_words = count_words(headline_only)
     if headline_words < 3 or headline_words > 9:
         errors.append(

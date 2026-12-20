@@ -2,6 +2,8 @@ name: F1 Shorts Autonomous Pipeline
 
 on:
   workflow_dispatch:
+  repository_dispatch:
+    types: [run-f1-shorts]
 
 permissions:
   contents: write
@@ -57,7 +59,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git diff --quiet history.json used_images.json; then
+          if [ -z "$(git status --porcelain history.json used_images.json)" ]; then
             echo "No changes to history.json or used_images.json to commit."
           else
             git pull --rebase --autostash origin main
