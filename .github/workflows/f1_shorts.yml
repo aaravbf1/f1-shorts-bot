@@ -43,6 +43,8 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           CLIENT_SECRET_JSON: ${{ secrets.CLIENT_SECRET_JSON }}
           TOKEN_JSON: ${{ secrets.TOKEN_JSON }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           PRIVACY_STATUS: public
           YOUTUBE_PRIVACY_STATUS: public
           TTS_VOICE: "en-US-AndrewMultilingualNeural"
@@ -54,20 +56,20 @@ jobs:
         run: |
           python -u main.py
 
-      - name: Commit and push updated history.json and used_images.json
+      - name: Commit and push updated history.json, used_images.json, and used_videos.json
         if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if [ -z "$(git status --porcelain history.json used_images.json)" ]; then
-            echo "No changes to history.json or used_images.json to commit."
+          if [ -z "$(git status --porcelain history.json used_images.json used_videos.json)" ]; then
+            echo "No changes to history.json, used_images.json, or used_videos.json to commit."
           else
             git pull --rebase --autostash origin main
-            git add history.json used_images.json
+            git add history.json used_images.json used_videos.json
             if git diff --cached --quiet; then
               echo "No staged changes after rebase."
             else
-              git commit -m "chore: update F1 Shorts history.json and used_images.json [skip ci]"
+              git commit -m "chore: update F1 Shorts history.json, used_images.json, and used_videos.json [skip ci]"
               git push origin HEAD:main
             fi
           fi

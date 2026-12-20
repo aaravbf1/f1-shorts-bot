@@ -771,13 +771,17 @@ def fetch_f1_photos_for_script(
     *,
     used_images_store: UsedImagesStore | None = None,
     persist_used: bool = True,
-) -> tuple[Path, list[Path], list[dict[str, Any]]]:
-    """Fetch ONE dedicated, unique, unrepeated high-res real F1 photo per scene + hero thumbnail.
+    needed_scene_indices: set[int] | None = None,
+) -> tuple[Path, list[Path | None], list[dict[str, Any]]]:
+    """Fetch ONE dedicated, unique, unrepeated high-res real F1 photo per needed scene + hero thumbnail.
 
     - Skips any image already recorded in `used_images.json` (by URL, SHA-1, or perceptual dHash)
       so photos never repeat across consecutive Shorts.
     - When a scene search finds no fresh valid match, retries with broader dynamic driver/team/track
       and randomized F1 race-track queries instead of a static fallback photo.
+    - When `needed_scene_indices` is provided, only fetches scene photos for those fallback indices
+      (plus always fetching the hero thumbnail photo), avoiding unnecessary `used_images.json` churn
+      for scenes already rendered with Tier 1 moving video clips.
     """
     ensure_directories()
     t0 = time.monotonic()
@@ -804,6 +808,12 @@ def fetch_f1_photos_for_script(
         (scenes[0].get("fallback_query") if scenes else "") or "Formula 1 Grand Prix racing"
     )
 
+    target_indices = (
+        set(range(len(scenes)))
+        if needed_scene_indices is None
+        else {idx for idx in needed_scene_indices if 0 <= idx < len(scenes)}
+    )
+
     # Task specs: (visual_query, fallback_query, broader_retry_queries)
     task_specs: dict[str, tuple[str, str, list[str]]] = {
         "hero": (
@@ -813,6 +823,8 @@ def fetch_f1_photos_for_script(
         )
     }
     for idx, sc in enumerate(scenes):
+        if idx not in target_indices:
+            continue
         vq = str(sc.get("visual_query") or sc.get("photo_query") or hero_query).strip()
         fq = str(sc.get("fallback_query") or sc.get("secondary_photo_query") or hero_fallback).strip()
         nar = str(sc.get("narration") or sc.get("spoken_text") or "")
@@ -827,8 +839,8 @@ def fetch_f1_photos_for_script(
 
     fetched_by_key: dict[str, list[dict[str, Any]]] = {}
     logger.info(
-        "Shorts v4: Fetching unique narration-matched F1 photos for %d scene(s) + hero (15s cap/scene)...",
-        len(scenes),
+        "Tier 2 Photo Fallback: Fetching unique narration-matched F1 photos for %d scene(s) + hero (15s cap/scene)...",
+        len(target_indices),
     )
     with ThreadPoolExecutor(max_workers=5) as pool:
         future_map = {
@@ -936,9 +948,13 @@ def fetch_f1_photos_for_script(
     hero_item = _select_unique(fetched_by_key.get("hero", []), task_specs["hero"][2])
     hero_photo: Path = hero_item["path"]
 
-    scene_photos: list[Path] = []
+    scene_photos: list[Path | None] = []
     scene_meta: list[dict[str, Any]] = []
     for idx in range(len(scenes)):
+        if idx not in target_indices:
+            scene_photos.append(None)
+            scene_meta.append({"scene_index": idx, "matched_via": "tier1_video", "image_title": "", "photo_path": ""})
+            continue
         picked = _select_unique(fetched_by_key.get(f"scene_{idx}", []), task_specs[f"scene_{idx}"][2])
         scene_photos.append(picked["path"])
         scene_meta.append(
@@ -950,7 +966,7 @@ def fetch_f1_photos_for_script(
             }
         )
         logger.info(
-            "  Scene %d/%d image locked [%s]: %s",
+            "  Scene %d/%d Tier 2 photo locked [%s]: %s",
             idx + 1,
             len(scenes),
             picked["matched_via"],

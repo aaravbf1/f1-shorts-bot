@@ -18,12 +18,21 @@ BACKGROUNDS_DIR = ASSETS_DIR / "backgrounds"
 FONTS_DIR = ASSETS_DIR / "fonts"
 AUDIO_DIR = ASSETS_DIR / "audio"
 PHOTOS_DIR = ASSETS_DIR / "photos"
+VIDEOS_DIR = ASSETS_DIR / "videos"
 
 HISTORY_FILE = BASE_DIR / "history.json"
 USED_IMAGES_FILE = BASE_DIR / "used_images.json"
 USED_IMAGES_MAX_ENTRIES = int(os.getenv("USED_IMAGES_MAX_ENTRIES", "150"))
+USED_VIDEOS_FILE = BASE_DIR / "used_videos.json"
+USED_VIDEOS_MAX_ENTRIES = int(os.getenv("USED_VIDEOS_MAX_ENTRIES", "150"))
 CLIENT_SECRET_FILE = BASE_DIR / "client_secret.json"
 TOKEN_FILE = BASE_DIR / "token.json"
+
+# Optional free stock video API keys (Tier 1 moving footage; Wikimedia Commons needs no key)
+PEXELS_API_KEY = os.getenv("PEXELS_API_KEY", "").strip()
+PIXABAY_API_KEY = os.getenv("PIXABAY_API_KEY", "").strip()
+VIDEO_HTTP_TIMEOUT_SEC = int(os.getenv("VIDEO_HTTP_TIMEOUT_SEC", "25"))
+VIDEO_MAX_BYTES = int(os.getenv("VIDEO_MAX_BYTES", str(35 * 1024 * 1024)))
 
 # Antigravity SDK / Direct Gemini API configuration
 ANTIGRAVITY_MODEL = os.getenv("ANTIGRAVITY_MODEL", "gemini-4-hydrogen").strip() or "gemini-4-hydrogen"
@@ -246,5 +255,10 @@ def ensure_directories() -> None:
         FONTS_DIR,
         AUDIO_DIR,
         PHOTOS_DIR,
+        VIDEOS_DIR,
     ):
         directory.mkdir(parents=True, exist_ok=True)
+
+
+# Re-export TTS-only pronunciation map for convenient discovery from config
+from pronunciation import PRONUNCIATION_MAP, apply_pronunciation_map  # noqa: E402, F401

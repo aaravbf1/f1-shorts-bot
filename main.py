@@ -243,7 +243,7 @@ def run_pipeline(args: argparse.Namespace) -> int:
                 f"  Title     : {script_data['title']} ({len(script_data['title'])} chars)\n"
                 f"  Thumb Hook: {script_data.get('thumbnail_hook', '')}\n"
                 f"  Duration  : {render_info['duration_sec']}s ({render_info['width']}x{render_info['height']} @ {render_info['fps']}fps)\n"
-                f"  Scenes    : {render_info.get('beat_count', len(scenes_list))} narration-locked scenes ({render_info.get('photo_shot_count', 0)} unique real F1 photos)\n"
+                f"  Scenes    : {render_info.get('beat_count', len(scenes_list))} narration-locked scenes ({render_info.get('video_shot_count', 0)} moving video clips, {render_info.get('photo_shot_count', 0)} Ken Burns photos)\n"
                 f"  Words     : {script_data['word_count']}\n"
                 f"  Video     : {video_path}\n"
                 f"  Thumbnail : {thumb_path}\n"

@@ -11,8 +11,10 @@ assets/backgrounds/
 assets/fonts/
 assets/audio/
 assets/photos/
+assets/videos/
 *.mp4
 *.mov
+*.webm
 *.mp3
 *.wav
 *.tmp

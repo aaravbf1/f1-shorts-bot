@@ -1,4 +1,4 @@
-"""Vertical 9:16 YouTube Shorts video builder with full-bleed real F1 photos, Ken Burns motion, mid-video badges, and custom thumbnails."""
+"""Vertical 9:16 YouTube Shorts video builder with 2-tier moving video + Ken Burns F1 photos, TTS-only F1 pronunciations, mid-video badges, and custom thumbnails."""
 
 from __future__ import annotations
 
@@ -26,6 +26,8 @@ from asset_generator import (
     fetch_f1_photos_for_script,
     generate_high_click_thumbnail,
 )
+from pronunciation import apply_pronunciation_map
+from video_fetcher import fetch_and_prepare_scene_videos
 from config import (
     FFMPEG_TIMEOUT_SEC,
     INTER_BEAT_GAP_SEC,
@@ -139,12 +141,18 @@ class TimedBeat:
 
 
 @dataclass
-class PhotoShot:
+class SceneShot:
     start: float
     end: float
-    image: Image.Image  # Pre-composed oversized full-bleed vertical F1 photo
-    zoom_in: bool
-    pan_dir: int  # -1 left, +1 right, 0 center vertical
+    kind: str  # "video" (Tier 1 muted 9:16 moving clip) or "photo" (Tier 2 Ken Burns photo)
+    image: Image.Image | None = None  # Pre-composed oversized full-bleed vertical F1 photo
+    video_clip: Any = None  # MoviePy VideoFileClip for normalized 1080x1920 moving footage
+    zoom_in: bool = True
+    pan_dir: int = 0  # -1 left, +1 right, 0 center vertical
+
+
+# Backward-compatible alias
+PhotoShot = SceneShot
 
 
 def _resolve_team_rgb(name: str, default_key: str = "f1_red") -> tuple[int, int, int]:
@@ -380,38 +388,88 @@ def _trim_silence_ffmpeg(raw_audio: Path, trimmed_wav: Path, ffmpeg_bin: str) ->
 
 
 def _align_words_to_trimmed_duration(
-    text: str,
+    display_text: str,
     raw_words: list[TimedWord],
     trimmed_duration: float,
+    tts_text: str | None = None,
 ) -> list[TimedWord]:
-    """Map word boundaries cleanly onto the silence-trimmed beat audio."""
+    """Map word boundaries cleanly onto silence-trimmed audio while keeping exact display_text spelling."""
     if trimmed_duration <= 0.05:
         return []
 
-    if raw_words:
-        first_start = raw_words[0].start
-        last_end = max(w.end for w in raw_words)
-        span = max(0.08, last_end - first_start)
-        scale = trimmed_duration / span
-        aligned: list[TimedWord] = []
-        for w in raw_words:
-            s = max(0.0, (w.start - first_start) * scale)
-            e = min(trimmed_duration, max(s + 0.04, (w.end - first_start) * scale))
-            aligned.append(TimedWord(word=w.word, start=s, end=e))
-        return aligned
-
-    tokens = [tok for tok in text.split() if tok.strip()]
-    if not tokens:
+    display_tokens = [tok for tok in display_text.split() if tok.strip()]
+    if not display_tokens:
         return []
-    weights = [max(2, len(tok)) for tok in tokens]
-    total_weight = sum(weights)
-    cursor = 0.0
-    fallback: list[TimedWord] = []
-    for tok, wt in zip(tokens, weights):
-        dur = trimmed_duration * (wt / total_weight)
-        fallback.append(TimedWord(word=tok, start=cursor, end=cursor + dur))
-        cursor += dur
-    return fallback
+
+    def _weighted_fallback(tokens: list[str], start_t: float, end_t: float) -> list[TimedWord]:
+        span = max(0.05, end_t - start_t)
+        weights = [max(2, len(tok)) for tok in tokens]
+        total_w = sum(weights)
+        cur = start_t
+        out: list[TimedWord] = []
+        for tok, wt in zip(tokens, weights):
+            d = span * (wt / total_w)
+            out.append(TimedWord(word=tok, start=cur, end=cur + d))
+            cur += d
+        return out
+
+    if not raw_words:
+        return _weighted_fallback(display_tokens, 0.0, trimmed_duration)
+
+    first_start = raw_words[0].start
+    last_end = max(w.end for w in raw_words)
+    span = max(0.08, last_end - first_start)
+    scale = trimmed_duration / span
+    scaled_raw: list[TimedWord] = []
+    for w in raw_words:
+        s = max(0.0, (w.start - first_start) * scale)
+        e = min(trimmed_duration, max(s + 0.04, (w.end - first_start) * scale))
+        scaled_raw.append(TimedWord(word=w.word, start=s, end=e))
+
+    # If no pronunciation substitution changed the text, preserve original edge-tts boundaries directly
+    if tts_text is None or tts_text == display_text:
+        return scaled_raw
+
+    # Pronunciation map was applied for TTS: keep 100% accurate display_tokens for captions while
+    # mapping each display token onto the exact spoken timing of its phonetic expansion in tts_text.
+    tts_lower = tts_text.lower()
+    raw_spans: list[tuple[int, int, TimedWord]] = []
+    search_pos = 0
+    for rw in scaled_raw:
+        rw_clean = rw.word.strip()
+        if not rw_clean:
+            continue
+        pos = tts_lower.find(rw_clean.lower(), search_pos)
+        if pos == -1:
+            pos = search_pos
+        end_pos = pos + len(rw_clean)
+        raw_spans.append((pos, end_pos, rw))
+        search_pos = end_pos
+
+    aligned: list[TimedWord] = []
+    tok_pos = 0
+    for idx, dtok in enumerate(display_tokens):
+        expanded = apply_pronunciation_map(dtok)
+        pos = tts_lower.find(expanded.lower(), tok_pos)
+        if pos == -1:
+            pos = tok_pos
+        end_pos = pos + max(1, len(expanded))
+        tok_pos = end_pos
+
+        overlapping = [
+            rw for (rs, re_, rw) in raw_spans if rs < end_pos and re_ > pos
+        ]
+        if overlapping:
+            s = overlapping[0].start
+            e = max(s + 0.04, overlapping[-1].end)
+            aligned.append(TimedWord(word=dtok, start=s, end=min(trimmed_duration, e)))
+        else:
+            prev_end = aligned[-1].end if aligned else 0.0
+            rem = max(1, len(display_tokens) - idx)
+            est_dur = max(0.05, (trimmed_duration - prev_end) / rem)
+            aligned.append(TimedWord(word=dtok, start=prev_end, end=min(trimmed_duration, prev_end + est_dur)))
+
+    return aligned
 
 
 async def _build_timed_voiceover(
@@ -437,9 +495,11 @@ async def _build_timed_voiceover(
     cursor = lead_in_sec
 
     for idx, beat in enumerate(beats_raw):
-        spoken = _sanitize_tts_text(str(beat.get("narration") or beat.get("spoken_text") or ""))
-        if not spoken:
+        display_spoken = _sanitize_tts_text(str(beat.get("narration") or beat.get("spoken_text") or ""))
+        if not display_spoken:
             continue
+        # Apply F1 pronunciation fixes ONLY to TTS input; on-screen captions keep display_spoken unchanged!
+        tts_spoken = apply_pronunciation_map(display_spoken)
 
         # Polite 0.6s delay between beat TTS requests to avoid Microsoft Edge-TTS burst throttling
         if idx > 0 and TTS_INTER_REQUEST_DELAY_SEC > 0:
@@ -449,7 +509,7 @@ async def _build_timed_voiceover(
         trimmed_wav = work_dir / f"scene_{idx:02d}_trim.wav"
 
         raw_words = await _synthesize_beat_tts(
-            spoken,
+            tts_spoken,
             raw_mp3,
             voice=voice,
             rate=rate,
@@ -468,7 +528,12 @@ async def _build_timed_voiceover(
             )
             dur = get_audio_duration(trimmed_wav, ffmpeg_bin)
 
-        local_words = _align_words_to_trimmed_duration(spoken, raw_words, dur)
+        local_words = _align_words_to_trimmed_duration(
+            display_spoken,
+            raw_words,
+            dur,
+            tts_text=tts_spoken,
+        )
         global_words = [
             TimedWord(word=w.word, start=cursor + w.start, end=cursor + w.end)
             for w in local_words
@@ -1010,27 +1075,60 @@ def _draw_active_subtitle(
             x += ww + space_w
 
 
-def _build_photo_shots(
+def _build_scene_shots(
     timed_beats: list[TimedBeat],
-    scene_photo_paths: list[Path],
+    prepared_videos: dict[int, dict[str, Any]],
+    scene_photo_paths: list[Path | None],
+    hero_photo_path: Path,
     total_duration: float,
-) -> list[PhotoShot]:
-    """Shorts v4: Lock each scene's ONE dedicated matched F1 photo to the exact duration of its narration clip."""
+) -> list[SceneShot]:
+    """Build 2-tier narration-locked shots: Tier 1 muted 9:16 moving video -> Tier 2 Ken Burns real F1 photo."""
+    from moviepy import VideoFileClip
+
     oversize_w = int(VIDEO_WIDTH * 1.12)
     oversize_h = int(VIDEO_HEIGHT * 1.12)
-    shots: list[PhotoShot] = []
+    shots: list[SceneShot] = []
 
     for i, beat in enumerate(timed_beats):
         # Cut switches at the exact start of the next scene's narration so visuals stay 100% locked to voice!
         seg_start = beat.start if i > 0 else THUMBNAIL_FLASH_SEC
         seg_end = timed_beats[i + 1].start if i + 1 < len(timed_beats) else total_duration
-        p_path = scene_photo_paths[i] if i < len(scene_photo_paths) else scene_photo_paths[-1]
 
+        # Tier 1: Real copyright-safe moving video clip (already muted, cropped 1080x1920, duration-matched)
+        vid_info = prepared_videos.get(i)
+        if vid_info is not None:
+            try:
+                vclip = VideoFileClip(str(vid_info["path"]), audio=False)
+                # Sanity-read first frame so any unreadable stream triggers clean Tier 2 photo fallback
+                _ = vclip.get_frame(0.0)
+                shots.append(
+                    SceneShot(
+                        start=seg_start,
+                        end=seg_end,
+                        kind="video",
+                        video_clip=vclip,
+                    )
+                )
+                continue
+            except Exception as exc:
+                logger.warning(
+                    "Scene %d video clip open failed (%s); falling back to Tier 2 Ken Burns photo.",
+                    i + 1,
+                    exc,
+                )
+
+        # Tier 2: Real topic-matched F1 photo with smooth Ken Burns zoom/pan
+        p_path = (
+            scene_photo_paths[i]
+            if i < len(scene_photo_paths) and scene_photo_paths[i] is not None
+            else hero_photo_path
+        )
         composed = compose_full_bleed_vertical_photo(p_path, oversize_w, oversize_h)
         shots.append(
-            PhotoShot(
+            SceneShot(
                 start=seg_start,
                 end=seg_end,
+                kind="photo",
                 image=composed,
                 zoom_in=(i % 2 == 0),
                 pan_dir=(-1 if i % 3 == 0 else (1 if i % 3 == 1 else 0)),
@@ -1040,8 +1138,9 @@ def _build_photo_shots(
     return shots
 
 
-def _render_ken_burns_frame(shot: PhotoShot, t: float) -> Image.Image:
+def _render_ken_burns_frame(shot: SceneShot, t: float) -> Image.Image:
     """Apply smooth slow Ken Burns zoom/pan over a pre-composed full-bleed 1080x1920 F1 photo."""
+    assert shot.image is not None
     dur = max(0.1, shot.end - shot.start)
     u = min(1.0, max(0.0, (t - shot.start) / dur))
     # Smooth ease-in-out
@@ -1070,6 +1169,21 @@ def _render_ken_burns_frame(shot: PhotoShot, t: float) -> Image.Image:
     return cropped
 
 
+def _render_scene_frame(shot: SceneShot, t: float) -> Image.Image:
+    """Render a 1080x1920 RGB frame from either a Tier 1 moving video clip or a Tier 2 Ken Burns photo."""
+    if shot.kind == "video" and shot.video_clip is not None:
+        clip_dur = float(shot.video_clip.duration or 0.1)
+        local_t = min(max(0.0, t - shot.start), max(0.0, clip_dur - 1.0 / VIDEO_FPS))
+        arr = shot.video_clip.get_frame(local_t)
+        img = Image.fromarray(arr)
+        if img.mode != "RGB":
+            img = img.convert("RGB")
+        if img.size != (VIDEO_WIDTH, VIDEO_HEIGHT):
+            img = img.resize((VIDEO_WIDTH, VIDEO_HEIGHT), Image.Resampling.BILINEAR)
+        return img
+    return _render_ken_burns_frame(shot, t)
+
+
 def build_short_video(
     script_data: dict[str, Any],
     output_mp4: Path,
@@ -1096,27 +1210,10 @@ def build_short_video(
     accent_rgb = _resolve_team_rgb(primary_color_name)
     category_label = str(script_data.get("category_label", "Formula 1"))
 
-    # 1. Fetch ONE dedicated, unique, narration-matched real F1 photo per scene + hero thumbnail
-    hero_photo_path, scene_photo_paths, scene_match_meta = fetch_f1_photos_for_script(
-        script_data,
-        persist_used=persist_used_images,
-    )
-
-    # 2. Generate vibrant high-contrast 1080x1920 custom thumbnail image
-    thumb_hook = str(script_data.get("thumbnail_hook") or script_data.get("title") or "INSANE F1 STORY")
-    generate_high_click_thumbnail(
-        hero_photo_path=hero_photo_path,
-        hook_text=thumb_hook,
-        category_label=category_label,
-        accent_rgb=accent_rgb,
-        fonts=fonts,
-        output_path=thumbnail_path,
-    )
-    thumb_frame_np = np.array(Image.open(thumbnail_path).convert("RGB"))
-
     with tempfile.TemporaryDirectory(prefix="f1_short_build_") as tmp:
         work_dir = Path(tmp)
 
+        # 1. Synthesize per-scene voiceover first (with TTS-only F1 pronunciations) to lock exact scene durations
         logger.info(
             "Synthesizing Shorts v4 per-scene voiceover (%s, rate=%s, pitch=%s, pause=%.2fs, -14 LUFS)...",
             voice,
@@ -1131,12 +1228,65 @@ def build_short_video(
         if total_duration >= 60.0:
             raise RuntimeError(f"Duration check failed: {total_duration:.2f}s >= 60.0s")
 
-        # 3. Lock each scene's dedicated photo to the exact audio duration of its narration clip
-        photo_shots = _build_photo_shots(timed_beats, scene_photo_paths, total_duration)
+        scene_durations: list[float] = []
+        for i, beat in enumerate(timed_beats):
+            seg_start = beat.start if i > 0 else THUMBNAIL_FLASH_SEC
+            seg_end = timed_beats[i + 1].start if i + 1 < len(timed_beats) else total_duration
+            scene_durations.append(max(0.5, seg_end - seg_start))
+
+        # 2. Tier 1: Fetch, mute, center-crop to 9:16, and trim/loop real copyright-safe moving video clips
+        prepared_videos = fetch_and_prepare_scene_videos(
+            script_data=script_data,
+            scene_durations=scene_durations,
+            work_dir=work_dir,
+            ffmpeg_bin=ffmpeg_bin,
+            persist_used=persist_used_images,
+        )
+
+        # 3. Tier 2: Fetch hero thumbnail photo + real topic-matched F1 photos ONLY for scenes without a Tier 1 clip
+        fallback_indices = {i for i in range(len(timed_beats)) if i not in prepared_videos}
+        hero_photo_path, scene_photo_paths, scene_match_meta = fetch_f1_photos_for_script(
+            script_data,
+            persist_used=persist_used_images,
+            needed_scene_indices=fallback_indices,
+        )
+
+        # 4. Generate vibrant high-contrast 1080x1920 custom thumbnail image from hero photo
+        thumb_hook = str(script_data.get("thumbnail_hook") or script_data.get("title") or "INSANE F1 STORY")
+        generate_high_click_thumbnail(
+            hero_photo_path=hero_photo_path,
+            hook_text=thumb_hook,
+            category_label=category_label,
+            accent_rgb=accent_rgb,
+            fonts=fonts,
+            output_path=thumbnail_path,
+        )
+        thumb_frame_np = np.array(Image.open(thumbnail_path).convert("RGB"))
+
+        # 5. Lock each scene's Tier 1 moving clip or Tier 2 Ken Burns photo 1:1 to its exact narration duration
+        scene_shots = _build_scene_shots(
+            timed_beats=timed_beats,
+            prepared_videos=prepared_videos,
+            scene_photo_paths=scene_photo_paths,
+            hero_photo_path=hero_photo_path,
+            total_duration=total_duration,
+        )
+        video_shot_count = sum(1 for sh in scene_shots if sh.kind == "video")
+        photo_shot_count = sum(1 for sh in scene_shots if sh.kind == "photo")
+
         for idx, sm in enumerate(scene_match_meta):
-            if idx < len(photo_shots):
-                sm["duration_sec"] = round(photo_shots[idx].end - photo_shots[idx].start, 2)
-        logger.info("Locked %d unique scene photos 1:1 to exact per-scene audio durations.", len(photo_shots))
+            if idx < len(scene_shots):
+                sm["duration_sec"] = round(scene_shots[idx].end - scene_shots[idx].start, 2)
+                if scene_shots[idx].kind == "video" and idx in prepared_videos:
+                    sm["matched_via"] = f"tier1_video:{prepared_videos[idx]['source']}"
+                    sm["image_title"] = str(prepared_videos[idx]["title"])
+                    sm["video_url"] = str(prepared_videos[idx]["url"])
+        logger.info(
+            "Locked %d scene visuals 1:1 to narration (%d moving video clip(s), %d Ken Burns photo(s)).",
+            len(scene_shots),
+            video_shot_count,
+            photo_shot_count,
+        )
 
         logger.info("Mixing -14 LUFS voiceover + -25 dB ambient BGM (0.5s in / 1.0s out) + SFX (duration=%.2fs)...", total_duration)
         master_audio_path = work_dir / "master_audio.m4a"
@@ -1146,7 +1296,7 @@ def build_short_video(
             whoosh_path=audio_assets["whoosh"],
             pop_path=audio_assets["pop"],
             timed_beats=timed_beats,
-            photo_shots=photo_shots,
+            photo_shots=scene_shots,
             total_duration=total_duration,
             output_audio=master_audio_path,
             ffmpeg_bin=ffmpeg_bin,
@@ -1203,18 +1353,16 @@ def build_short_video(
             if t < THUMBNAIL_FLASH_SEC:
                 return thumb_frame_np
 
-            progress = min(1.0, max(0.0, t / max(0.1, total_duration)))
-
-            # Select active real F1 photo shot & render smooth Ken Burns motion (stays pure RGB!)
-            active_shot = photo_shots[-1]
-            for sh in photo_shots:
+            # Select active scene visual (Tier 1 moving video OR Tier 2 Ken Burns photo, pure RGB!)
+            active_shot = scene_shots[-1]
+            for sh in scene_shots:
                 if t < sh.end:
                     active_shot = sh
                     break
 
-            frame = _render_ken_burns_frame(active_shot, t)
+            frame = _render_scene_frame(active_shot, t)
 
-            # Align active scene HUD cut identically with photo shot boundary (exact start of next scene!)
+            # Align active scene HUD cut identically with shot boundary (exact start of next scene!)
             active_beat_idx = len(timed_beats) - 1
             for i in range(len(timed_beats)):
                 seg_end = timed_beats[i + 1].start if i + 1 < len(timed_beats) else total_duration
@@ -1270,6 +1418,12 @@ def build_short_video(
         finally:
             audio_clip.close()
             video_clip.close()
+            for sh in scene_shots:
+                if sh.video_clip is not None:
+                    try:
+                        sh.video_clip.close()
+                    except Exception:
+                        pass
         logger.info("Video encode completed in %.1fs.", time.monotonic() - render_t0)
 
     exported_duration = get_audio_duration(output_mp4, ffmpeg_bin)
@@ -1280,11 +1434,12 @@ def build_short_video(
         )
 
     logger.info(
-        "Rendered Short verified: %s (1080x1920, %dfps, %.2fs, %d real F1 photo shots, thumbnail=%s)",
+        "Rendered Short verified: %s (1080x1920, %dfps, %.2fs, %d moving clips + %d Ken Burns photos, thumbnail=%s)",
         output_mp4.name,
         VIDEO_FPS,
         exported_duration,
-        len(photo_shots),
+        video_shot_count,
+        photo_shot_count,
         thumbnail_path.name,
     )
     return {
@@ -1295,7 +1450,8 @@ def build_short_video(
         "height": VIDEO_HEIGHT,
         "fps": VIDEO_FPS,
         "beat_count": len(timed_beats),
-        "photo_shot_count": len(photo_shots),
+        "video_shot_count": video_shot_count,
+        "photo_shot_count": photo_shot_count,
         "word_count": len(all_words),
         "scene_matches": scene_match_meta,
     }
