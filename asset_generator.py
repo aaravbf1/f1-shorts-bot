@@ -460,7 +460,8 @@ def _extract_photo_extmetadata_text(extmeta: dict[str, Any] | None) -> str:
     if not isinstance(extmeta, dict):
         return ""
     parts: list[str] = []
-    for key in ("ImageDescription", "ObjectName", "Categories", "DateTimeOriginal"):
+    # Use descriptive fields only (omit DateTimeOriginal/Categories which often hold Wikimedia upload years)
+    for key in ("ImageDescription", "ObjectName"):
         val = extmeta.get(key)
         if isinstance(val, dict) and val.get("value"):
             parts.append(str(val["value"]))

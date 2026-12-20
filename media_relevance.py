@@ -74,6 +74,21 @@ DRIVER_ALIASES: dict[str, tuple[str, ...]] = {
     "Antonio Giovinazzi": ("antonio giovinazzi", "giovinazzi"),
     "Mick Schumacher": ("mick schumacher",),
     "Nicholas Latifi": ("nicholas latifi", "latifi"),
+    "John Surtees": ("john surtees", "surtees"),
+    "Jack Brabham": ("jack brabham", "brabham"),
+    "Stirling Moss": ("stirling moss", "moss"),
+    "Bruce McLaren": ("bruce mclaren",),
+    "Phil Hill": ("phil hill",),
+    "Alberto Ascari": ("alberto ascari", "ascari"),
+    "Nino Farina": ("giuseppe farina", "nino farina", "farina"),
+    "Mike Hawthorn": ("mike hawthorn", "hawthorn"),
+    "Jochen Rindt": ("jochen rindt", "rindt"),
+    "Emerson Fittipaldi": ("emerson fittipaldi", "fittipaldi"),
+    "Jody Scheckter": ("jody scheckter", "scheckter"),
+    "Alan Jones": ("alan jones",),
+    "Keke Rosberg": ("keke rosberg",),
+    "Denny Hulme": ("denny hulme", "hulme"),
+    "Ronnie Peterson": ("ronnie peterson",),
 }
 
 # Canonical F1 Teams: canonical_name -> tuple of lowercase match aliases
@@ -108,6 +123,11 @@ TEAM_ALIASES: dict[str, tuple[str, ...]] = {
     "Minardi": ("minardi",),
     "Arrows": ("arrows",),
     "Ligier": ("ligier",),
+    "Cooper": ("cooper", "cooper climax", "cooper-climax"),
+    "Maserati": ("maserati",),
+    "Vanwall": ("vanwall",),
+    "Matra": ("matra",),
+    "Surtees": ("surtees",),
 }
 
 # Canonical Events & Tracks: canonical_label -> tuple of lowercase match aliases
@@ -643,8 +663,10 @@ def evaluate_media_candidate(
     full_meta = f"{title_and_file} {clean_desc} {tags_str}".lower()
 
     # 1. Hard excluded patterns (Goodwood, handshake, non-F1 series, toys, animations, maps, etc.)
+    # Use word-boundary matching so substrings like 'graph' in 'photograph' or 'train' in 'drivetrain' never false-trigger!
     for pat in HARD_EXCLUDED_PATTERNS:
-        if pat in full_meta:
+        pat_re = r"(?<![a-z0-9])" + re.escape(pat) + r"(?![a-z0-9])"
+        if re.search(pat_re, full_meta):
             return False, f"excluded pattern '{pat}'"
 
     # 2. Hard Year Block (±1 year max when target year is known)
