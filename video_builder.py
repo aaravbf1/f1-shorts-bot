@@ -500,6 +500,13 @@ async def _build_timed_voiceover(
             continue
         # Apply F1 pronunciation fixes ONLY to TTS input; on-screen captions keep display_spoken unchanged!
         tts_spoken = apply_pronunciation_map(display_spoken)
+        if tts_spoken != display_spoken:
+            logger.info(
+                "  Scene %d TTS pronunciation applied (captions unchanged): %r -> %r",
+                idx + 1,
+                display_spoken[:70],
+                tts_spoken[:70],
+            )
 
         # Polite 0.6s delay between beat TTS requests to avoid Microsoft Edge-TTS burst throttling
         if idx > 0 and TTS_INTER_REQUEST_DELAY_SEC > 0:
