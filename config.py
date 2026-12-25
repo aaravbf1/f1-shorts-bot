@@ -165,14 +165,19 @@ BANNED_AI_PHRASES = [
 # Anti-repetition threshold (reject and regenerate if topic/title overlaps > 40% with history.json)
 TOPIC_OVERLAP_THRESHOLD = 0.40
 
+# Data-driven winning category boost (+15% extra weight toward top-performing category; keeps 80-85%+ variety)
+WINNING_CATEGORY_ID = "wild_f1_rules_loopholes"
+WINNING_CATEGORY_BOOST = 0.15
+
 # Diverse 7-category F1 Shorts pool for strong randomization so consecutive Shorts never feel similar
 F1_CATEGORIES = [
     {
         "id": "wild_f1_rules_loopholes",
-        "label": "Wild F1 Rules & Loopholes",
+        "label": "Wild F1 Rules, Loopholes & Mind-Blowing Feats",
         "description": (
-            "Clever rulebook loopholes, six-wheeled cars, banned inventions, bizarre penalties, "
-            "or sneaky tricks teams pulled off before the FIA shut them down."
+            "Clever rulebook loopholes, banned car inventions, bizarre FIA points/rule twists, "
+            "sneaky team tricks before the FIA shut them down, and jaw-dropping mechanical or "
+            "human feats framed around one concrete, visual, casual-friendly hook."
         ),
         "requires_live_news": False,
     },

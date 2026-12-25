@@ -26,6 +26,8 @@ from config import (
     LLM_CALL_TIMEOUT_SEC,
     USE_DIRECT_GEMINI_API,
     VERTEX_ENABLED,
+    WINNING_CATEGORY_BOOST,
+    WINNING_CATEGORY_ID,
 )
 from history_store import HistoryStore, slugify
 
@@ -522,18 +524,42 @@ async def _discover_topic_for_category(
     )
 
 
+def _weighted_sample_categories(
+    pool: list[dict[str, Any]],
+    k: int,
+    rng: random.Random,
+) -> list[dict[str, Any]]:
+    """Sample `k` distinct categories with a light +15% boost for WINNING_CATEGORY_ID (no overfitting)."""
+    remaining = list(pool)
+    picked: list[dict[str, Any]] = []
+    # Boost factor gives WINNING_CATEGORY_ID ~15% higher selection share while preserving full 7-category variety
+    win_weight = 1.0 + (WINNING_CATEGORY_BOOST * max(1, len(F1_CATEGORIES)))
+    while remaining and len(picked) < k:
+        weights = [
+            win_weight if c["id"] == WINNING_CATEGORY_ID else 1.0
+            for c in remaining
+        ]
+        chosen = rng.choices(remaining, weights=weights, k=1)[0]
+        picked.append(chosen)
+        remaining = [c for c in remaining if c["id"] != chosen["id"]]
+    return picked
+
+
 async def _generate_unique_topics_async(history_store: HistoryStore, count: int = 2) -> list[dict[str, Any]]:
     sys_rng = random.SystemRandom()
     recent_cats = set(history_store.get_recent_categories(limit=4))
 
-    # Prefer categories NOT used in recent uploads so consecutive Shorts feel genuinely varied
+    # Prefer categories NOT used in recent uploads so consecutive Shorts feel genuinely varied,
+    # while applying a light 10-20% (+15%) boost toward the top-performing winning category.
     fresh_pool = [c for c in F1_CATEGORIES if c["id"] not in recent_cats]
     fallback_pool = [c for c in F1_CATEGORIES if c["id"] in recent_cats]
-    sys_rng.shuffle(fresh_pool)
-    sys_rng.shuffle(fallback_pool)
 
     target_n = min(count, len(F1_CATEGORIES))
-    chosen_categories = (fresh_pool + fallback_pool)[:target_n]
+    chosen_categories = _weighted_sample_categories(fresh_pool, target_n, sys_rng)
+    if len(chosen_categories) < target_n:
+        chosen_categories.extend(
+            _weighted_sample_categories(fallback_pool, target_n - len(chosen_categories), sys_rng)
+        )
     chosen_lenses = sys_rng.sample(STORY_ANGLE_LENSES, k=min(target_n, len(STORY_ANGLE_LENSES)))
 
     live_headlines_cache = ""
