@@ -34,6 +34,11 @@ PIXABAY_API_KEY = os.getenv("PIXABAY_API_KEY", "").strip()
 VIDEO_HTTP_TIMEOUT_SEC = int(os.getenv("VIDEO_HTTP_TIMEOUT_SEC", "25"))
 VIDEO_MAX_BYTES = int(os.getenv("VIDEO_MAX_BYTES", str(35 * 1024 * 1024)))
 
+# Optional Instagram Reels auto-posting via Meta Graph API (skipped cleanly if unset)
+IG_USER_ID = os.getenv("IG_USER_ID", "").strip()
+IG_ACCESS_TOKEN = os.getenv("IG_ACCESS_TOKEN", "").strip()
+IG_GRAPH_API_VERSION = os.getenv("IG_GRAPH_API_VERSION", "v22.0").strip() or "v22.0"
+
 # Antigravity SDK / Direct Gemini API configuration
 ANTIGRAVITY_MODEL = os.getenv("ANTIGRAVITY_MODEL", "gemini-4-hydrogen").strip() or "gemini-4-hydrogen"
 ANTIGRAVITY_FALLBACK_MODELS = tuple(

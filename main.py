@@ -19,6 +19,7 @@ from config import (
     TTS_PITCH,
     TTS_RATE,
     TTS_VOICE,
+    UPLOADED_DIR,
     YOUTUBE_HTTP_TIMEOUT_SEC,
     YOUTUBE_PRIVACY_STATUS,
     ensure_directories,
@@ -26,6 +27,7 @@ from config import (
 from history_store import HistoryStore
 from script_writer import write_validated_script
 from topic_engine import generate_unique_topics
+from upload_instagram import upload_reel_to_instagram
 from video_builder import build_short_video
 from youtube_uploader import (
     QuotaExceededError,
@@ -289,7 +291,28 @@ def run_pipeline(args: argparse.Namespace) -> int:
                 metadata_json_path=meta_path,
                 thumbnail_path=thumb_path,
             )
-            results.append({"status": "uploaded", "video_id": video_id, "title": script_data["title"]})
+            ig_media_id = None
+            try:
+                archived_video = UPLOADED_DIR / f"{video_id}_{video_path.name}"
+                ig_source_path = archived_video if archived_video.exists() else video_path
+                ig_media_id = upload_reel_to_instagram(
+                    video_path=ig_source_path,
+                    metadata=full_metadata,
+                )
+            except Exception as ig_exc:
+                logger.warning(
+                    "Instagram Reels upload failed (non-fatal; YouTube upload %s & ledger commits unaffected): %s",
+                    video_id,
+                    ig_exc,
+                )
+            results.append(
+                {
+                    "status": "uploaded",
+                    "video_id": video_id,
+                    "ig_media_id": ig_media_id,
+                    "title": script_data["title"],
+                }
+            )
         except QuotaExceededError as exc:
             logger.error("Stopping run immediately due to YouTube API quota limit: %s", exc)
             print(f"ERROR: {exc}", file=sys.stderr)

@@ -45,6 +45,8 @@ jobs:
           TOKEN_JSON: ${{ secrets.TOKEN_JSON }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
           PRIVACY_STATUS: public
           YOUTUBE_PRIVACY_STATUS: public
           TTS_VOICE: "en-US-AndrewMultilingualNeural"
