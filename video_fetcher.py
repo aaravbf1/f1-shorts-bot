@@ -184,7 +184,7 @@ def _extract_extmetadata_text(extmeta: dict[str, Any] | None) -> str:
 
 
 def _pick_wikimedia_video_stream(vi: dict[str, Any]) -> tuple[str, str] | None:
-    """Pick the cleanest HD downloadable .mp4/.webm URL (>=720p, <= VIDEO_MAX_BYTES) from Wikimedia videoinfo."""
+    """Pick the cleanest downloadable .mp4/.webm URL (preferring 1080p/720p, fallback >=640x360) from Wikimedia."""
     orig_url = str(vi.get("url") or "").strip()
     orig_mime = str(vi.get("mime") or "").lower()
     orig_size = int(vi.get("size") or 0)
@@ -194,8 +194,8 @@ def _pick_wikimedia_video_stream(vi: dict[str, Any]) -> tuple[str, str] | None:
     if (
         orig_url
         and orig_mime in {"video/webm", "video/mp4"}
-        and orig_w >= MIN_VIDEO_WIDTH
-        and orig_h >= MIN_VIDEO_HEIGHT
+        and orig_w >= 640
+        and orig_h >= 360
         and (0 < orig_size <= VIDEO_MAX_BYTES)
     ):
         ext = ".mp4" if orig_mime == "video/mp4" else ".webm"
@@ -212,7 +212,7 @@ def _pick_wikimedia_video_stream(vi: dict[str, Any]) -> tuple[str, str] | None:
         dtype = str(d.get("type") or "").lower()
         w = int(d.get("width") or 0)
         h = int(d.get("height") or 0)
-        if w < MIN_VIDEO_WIDTH or h < MIN_VIDEO_HEIGHT:
+        if w < 640 or h < 360:
             continue
         if "webm" in dtype or src.lower().endswith(".webm"):
             ext = ".webm"
@@ -221,9 +221,11 @@ def _pick_wikimedia_video_stream(vi: dict[str, Any]) -> tuple[str, str] | None:
         else:
             continue
         if h >= 1000:
-            score = 120
+            score = 130
         elif h >= 720:
-            score = 95
+            score = 100
+        elif h >= 480:
+            score = 75
         else:
             score = 50
         ranked.append((score, src, ext))
@@ -799,11 +801,56 @@ def fetch_and_prepare_scene_videos(
                 chosen_by_scene[idx] = {**cand, "match_reason": f"tier1b_topic_pool:{cand.get('match_reason', '')}"}
                 break
 
+    # V9 Hard Minimum Video Gate (Tier 1C): never fall back to a 0-video slideshow!
+    # If narrow entity + topic-pool searches yielded fewer than our minimum target (5 clips / 60%+),
+    # retry with broader verified F1-only queries (strictly enforcing F1-only whitelist & MotoGP/NASCAR/road-car blacklist).
+    min_video_gate = min(target_video_clips, max(1, min(5, len(scenes))))
+    if len(chosen_by_scene) < min_video_gate and scenes:
+        broad_f1_queries = [
+            "Formula 1 Grand Prix",
+            "Formula One race",
+            "F1 pit stop",
+            "Formula 1 car",
+            "Formula 1 overtake",
+            "Formula 1 onboard",
+            "Formula One Grand Prix",
+        ]
+        broad_entities = SegmentEntities(
+            year=None,
+            drivers=[],
+            teams=[],
+            event_or_track="Grand Prix",
+            action_keywords=["race", "pit stop", "overtake"],
+        )
+        broad_cands: list[dict[str, Any]] = []
+        broad_rejs: list[dict[str, str]] = []
+        seen_broad_ids: set[str] = set()
+        for bq in broad_f1_queries:
+            if len(broad_cands) >= (min_video_gate - len(chosen_by_scene)) + 4:
+                break
+            hits = _search_wikimedia_videos(bq, broad_entities, used_urls, used_ids, broad_rejs, limit=15)
+            for h in hits:
+                if h["id"] not in seen_broad_ids:
+                    seen_broad_ids.add(h["id"])
+                    broad_cands.append(h)
+        unmatched_indices = [i for i in range(len(scenes)) if i not in chosen_by_scene]
+        for idx in unmatched_indices:
+            if len(chosen_by_scene) >= target_video_clips:
+                break
+            for cand in broad_cands:
+                if cand["url"] in used_urls or cand["id"] in used_ids:
+                    continue
+                used_urls.add(cand["url"])
+                used_ids.add(cand["id"])
+                chosen_by_scene[idx] = {**cand, "match_reason": f"tier1c_verified_f1_gate:{cand.get('match_reason', '')}"}
+                break
+
     logger.info(
-        "Tier 1 Video Selection (V8): %d/%d segment(s) matched HD video clips (target=%d, ratio=%.0f%%).",
+        "Tier 1 Video Selection (V9): %d/%d segment(s) matched F1 video clips (target=%d, min_gate=%d, ratio=%.0f%%).",
         len(chosen_by_scene),
         len(scenes),
         target_video_clips,
+        min_video_gate,
         TARGET_VIDEO_CLIP_RATIO * 100,
     )
 

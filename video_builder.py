@@ -702,16 +702,18 @@ def _mix_master_audio(
     output_audio: Path,
     ffmpeg_bin: str,
 ) -> Path:
-    """Mix -14 LUFS narration, subtle -23 dB ambient BGM (0.5s fade-in, 1.0s fade-out), and transition SFX."""
-    fade_out_start = max(0.0, total_duration - 1.0)
+    """Mix -14 LUFS narration, subtle -25 dB ambient BGM (seamless loop cut), and transition SFX."""
+    fade_out_start = max(0.0, total_duration - 0.08)
     inputs = ["-i", str(voice_wav), "-stream_loop", "-1", "-i", str(bgm_path)]
     filter_parts = [
-        "[0:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,volume=1.0[vo]",
+        # V9 Seamless Loop: trim trailing dead silence on voiceover so final word flows right back into hook
+        "[0:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,"
+        "areverse,silenceremove=start_periods=1:start_threshold=-42dB:start_silence=0.04,areverse,volume=1.0[vo]",
         (
             f"[1:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,"
             f"atrim=0:{total_duration:.3f},"
-            f"afade=t=in:st=0:d=0.5,"
-            f"afade=t=out:st={fade_out_start:.3f}:d=1.0,"
+            f"afade=t=in:st=0:d=0.15,"
+            f"afade=t=out:st={fade_out_start:.3f}:d=0.08,"
             f"volume=-25dB[bgm]"
         ),
     ]

@@ -1333,39 +1333,11 @@ def compose_full_bleed_vertical_photo(
             x0, y0 = (sw0 - cw) // 2, (sh0 - ch) // 2
         src = src.crop((x0, y0, x0 + cw, y0 + ch))
 
-    sw, sh = src.size
-    aspect = sw / max(1, sh)
-
-    # Full-bleed cover crop when photo aspect doesn't aggressively clip the F1 car
-    if aspect <= 1.25:
-        return ImageOps.fit(src, (target_w, target_h), method=Image.Resampling.LANCZOS, centering=(0.5, 0.45))
-
-    # For wide landscape track/pit photos:
-    # 1. Richly scaled, darkened & blurred full-bleed background of the SAME photo
-    bg = ImageOps.fit(src, (target_w, target_h), method=Image.Resampling.LANCZOS, centering=(0.5, 0.5))
-    bg = bg.filter(ImageFilter.GaussianBlur(radius=34))
-    bg = ImageEnhance.Brightness(bg).enhance(0.62)
-    bg = ImageEnhance.Color(bg).enhance(1.22)
-
-    # 2. Huge sharp full-width hero band filling ~68% of vertical height (edge-to-edge 1080px wide)
-    hero_h = int(target_h * 0.68)
-    hero = ImageOps.fit(src, (target_w, hero_h), method=Image.Resampling.LANCZOS, centering=(0.5, 0.48))
-    hero = ImageEnhance.Contrast(hero).enhance(1.08)
-    hero = ImageEnhance.Sharpness(hero).enhance(1.12)
-
-    # 3. Soft vertical feather mask at top & bottom edges of hero band for seamless studio blend
-    feather_px = int(hero_h * 0.14)
-    mask = Image.new("L", (target_w, hero_h), 255)
-    mdraw = ImageDraw.Draw(mask)
-    for y in range(feather_px):
-        alpha = int(255 * (y / max(1, feather_px)))
-        mdraw.line([(0, y), (target_w, y)], fill=alpha)
-        mdraw.line([(0, hero_h - 1 - y), (target_w, hero_h - 1 - y)], fill=alpha)
-
-    canvas = bg.convert("RGBA")
-    hero_y = int(target_h * 0.11)
-    canvas.paste(hero.convert("RGBA"), (0, hero_y), mask)
-    return canvas.convert("RGB")
+    # V9: Crisp edge-to-edge full-bleed 9:16 crop (ZERO blurred/darkened bottom or top bands)
+    canvas = ImageOps.fit(src, (target_w, target_h), method=Image.Resampling.LANCZOS, centering=(0.5, 0.48))
+    canvas = ImageEnhance.Contrast(canvas).enhance(1.06)
+    canvas = ImageEnhance.Sharpness(canvas).enhance(1.08)
+    return canvas
 
 
 def _load_font(font_path: Path | None, size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
