@@ -60,6 +60,13 @@ PEXELS_SEARCH_URL = "https://api.pexels.com/videos/search"
 PIXABAY_SEARCH_URL = "https://pixabay.com/api/videos/"
 USER_AGENT = "F1ShortsEngine/2.0 (https://github.com/aaravbf1/f1-shorts-bot)"
 
+YTDLP_CLIP_MAX_SEC = 4.0  # Strict 2-4s fair-use transformative clip cap
+MIN_REQUIRED_VIDEO_RATIO = 0.50  # Hard fail-safe: never upload a <50% video slideshow
+
+
+class InsufficientVideoCoverageError(RuntimeError):
+    """Raised when a Short has < 50% real moving F1 video clips (blocks slideshow uploads)."""
+
 _CFR_FLAG_CACHE: dict[str, list[str]] = {}
 
 
@@ -514,6 +521,111 @@ def _search_wikimedia_videos(
     return candidates
 
 
+def _search_ytdlp_fair_use_clips(
+    query: str,
+    entities: SegmentEntities,
+    skip_urls: set[str],
+    skip_ids: set[str],
+    rejections: list[dict[str, str]],
+    limit: int = 5,
+) -> list[dict[str, Any]]:
+    """Search public short F1 video clips via yt-dlp (Creative Commons / fair-use 2-4s muted excerpts)."""
+    enforced_q = ensure_f1_query(query)
+    if not enforced_q:
+        return []
+    candidates: list[dict[str, Any]] = []
+    banned_channels = ("sky sports", "f1tv", "espn", "channel 4", "fox sports", "tsn", "dazn")
+    try:
+        cmd = [
+            "yt-dlp",
+            "--flat-playlist",
+            "--dump-json",
+            "--no-warnings",
+            "--quiet",
+            f"ytsearch{limit}:{enforced_q} creative commons",
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return []
+        for line in proc.stdout.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                meta = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            vid_id = str(meta.get("id") or "").strip()
+            title = str(meta.get("title") or "").strip()
+            channel = str(meta.get("channel") or meta.get("uploader") or "").lower()
+            webpage_url = str(meta.get("url") or f"https://www.youtube.com/watch?v={vid_id}").strip()
+            if not vid_id or not title:
+                continue
+            pid = f"ytdlp:{vid_id}"
+            if pid in skip_ids or _normalize_video_url(webpage_url) in skip_urls:
+                rejections.append({"source": "ytdlp", "title": title, "reason": "already in used_videos.json"})
+                continue
+            if any(bc in channel for bc in banned_channels):
+                rejections.append({"source": "ytdlp", "title": title, "reason": f"broadcast channel '{channel}' excluded"})
+                continue
+            ok, reason = evaluate_media_candidate(
+                title=title,
+                url=webpage_url,
+                description=channel,
+                tags="",
+                entities=entities,
+                media_type="video",
+            )
+            if not ok:
+                rejections.append({"source": "ytdlp", "title": title, "reason": reason})
+                continue
+            candidates.append(
+                {
+                    "id": pid,
+                    "url": webpage_url,
+                    "source": "ytdlp",
+                    "title": title,
+                    "duration": YTDLP_CLIP_MAX_SEC,
+                    "ext": ".mp4",
+                    "match_reason": f"ytdlp_fair_use:{reason}",
+                }
+            )
+    except Exception as exc:
+        logger.debug("yt-dlp search unavailable for %r: %s", query, exc)
+    return candidates
+
+
+def _download_ytdlp_short_clip(
+    url: str,
+    dest_path: Path,
+    max_sec: float = YTDLP_CLIP_MAX_SEC,
+) -> Path | None:
+    """Download a strict 2-4 second muted fair-use excerpt via yt-dlp."""
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    dur = max(2.0, min(4.0, float(max_sec)))
+    cmd = [
+        "yt-dlp",
+        "--no-warnings",
+        "--quiet",
+        "-f",
+        "bestvideo[height<=1080][ext=mp4]/best[height<=1080][ext=mp4]/best",
+        "--download-sections",
+        f"*0:02-0:{int(2 + dur):02d}",
+        "--force-keyframes-at-cuts",
+        "-o",
+        str(dest_path),
+        url,
+    ]
+    try:
+        subprocess.run(cmd, capture_output=True, check=True, timeout=30)
+        if dest_path.exists() and dest_path.stat().st_size > 16_384:
+            return dest_path
+    except Exception as exc:
+        logger.debug("yt-dlp excerpt download failed (%s): %s", url[:60], exc)
+        dest_path.unlink(missing_ok=True)
+    return None
+
+
 def _download_video_clip(
     url: str,
     dest_path: Path,
@@ -671,6 +783,12 @@ def search_strict_videos_for_segment(
     if len(accepted) < 6:
         for q in queries[:5]:
             _add(_search_wikimedia_videos(q, entities, skip_urls, skip_ids, rejections, limit=12))
+            if len(accepted) >= 6:
+                break
+
+    if len(accepted) < 6:
+        for q in queries[:3]:
+            _add(_search_ytdlp_fair_use_clips(q, entities, skip_urls, skip_ids, rejections, limit=5))
             if len(accepted) >= 6:
                 break
 
@@ -934,7 +1052,10 @@ def fetch_and_prepare_scene_videos(
         url_hash = hashlib.sha1(cand["url"].encode("utf-8")).hexdigest()[:12]
         raw_path = VIDEOS_DIR / f"clip_{cand['source']}_{url_hash}{cand.get('ext', '.mp4')}"
         if not raw_path.exists() or raw_path.stat().st_size < 16_384:
-            dl = _download_video_clip(cand["url"], raw_path)
+            if cand.get("source") == "ytdlp":
+                dl = _download_ytdlp_short_clip(cand["url"], raw_path, max_sec=min(YTDLP_CLIP_MAX_SEC, target_dur))
+            else:
+                dl = _download_video_clip(cand["url"], raw_path)
             if dl is None:
                 return None
 
@@ -999,4 +1120,12 @@ def fetch_and_prepare_scene_videos(
         len(scenes),
         max(0, len(scenes) - len(prepared)),
     )
+    # V11 Hard Fail-Safe: NEVER allow a <50% video slideshow to render/upload in live runs!
+    min_required = max(1, math.ceil(len(scenes) * MIN_REQUIRED_VIDEO_RATIO))
+    if scenes and len(prepared) < min_required:
+        raise InsufficientVideoCoverageError(
+            f"Hard fail-safe triggered: only {len(prepared)}/{len(scenes)} segment(s) had real F1 video "
+            f"(minimum required: {min_required}/{len(scenes)} = {int(MIN_REQUIRED_VIDEO_RATIO * 100)}%). "
+            "Aborting slideshow render/upload."
+        )
     return prepared

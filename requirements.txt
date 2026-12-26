@@ -7,4 +7,5 @@ edge-tts>=7.2.7
 gTTS
 Pillow
 requests
+yt-dlp>=2025.1.1
 python-dotenv

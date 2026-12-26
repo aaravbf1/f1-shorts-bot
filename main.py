@@ -29,6 +29,7 @@ from script_writer import write_validated_script
 from topic_engine import generate_unique_topics
 from upload_instagram import upload_reel_to_instagram
 from video_builder import build_short_video
+from video_fetcher import InsufficientVideoCoverageError
 from youtube_uploader import (
     QuotaExceededError,
     authenticate_youtube,
@@ -219,15 +220,26 @@ def run_pipeline(args: argparse.Namespace) -> int:
         thumb_path = OUTPUT_DIR / f"{base_name}_thumbnail.jpg"
         meta_path = OUTPUT_DIR / f"{base_name}.json"
 
-        render_info = build_short_video(
-            script_data=script_data,
-            output_mp4=video_path,
-            voice=args.voice,
-            rate=TTS_RATE,
-            pitch=TTS_PITCH,
-            thumbnail_path=thumb_path,
-            persist_used_images=not args.dry_run,
-        )
+        try:
+            render_info = build_short_video(
+                script_data=script_data,
+                output_mp4=video_path,
+                voice=args.voice,
+                rate=TTS_RATE,
+                pitch=TTS_PITCH,
+                thumbnail_path=thumb_path,
+                persist_used_images=not args.dry_run,
+            )
+        except InsufficientVideoCoverageError as exc:
+            logger.error("V11 Hard Fail-Safe aborted Short %d ('%s'): %s", idx, script_data["title"], exc)
+            results.append(
+                {
+                    "status": "aborted_slideshow",
+                    "title": script_data["title"],
+                    "reason": str(exc),
+                }
+            )
+            continue
 
         full_metadata = {
             **script_data,
