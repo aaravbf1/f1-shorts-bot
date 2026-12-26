@@ -73,56 +73,86 @@ def upload_reel_to_instagram(
         raise FileNotFoundError(f"Instagram Reels upload failed: video file missing or empty ({video_path})")
 
     file_size = video_path.stat().st_size
+    video_bytes = video_path.read_bytes()
     caption = _build_reels_caption(metadata)
     base_graph = f"https://graph.facebook.com/{graph_version}"
 
-    # 1. Create resumable Reels container
-    logger.info(
-        "Instagram Reels: Creating resumable container for %s (%d bytes)...",
-        video_path.name,
-        file_size,
-    )
-    init_resp = requests.post(
-        f"{base_graph}/{uid}/media",
-        data={
-            "media_type": "REELS",
-            "upload_type": "resumable",
-            "caption": caption,
-            "share_to_feed": "true",
-            "access_token": token,
-        },
-        timeout=(10, 30),
-    )
-    if init_resp.status_code >= 400:
-        raise RuntimeError(
-            f"Instagram container init failed (HTTP {init_resp.status_code}): {init_resp.text[:300]}"
-        )
-    init_data = init_resp.json()
-    creation_id = str(init_data.get("id") or "").strip()
-    upload_uri = str(init_data.get("uri") or "").strip() or (
-        f"https://rupload.facebook.com/ig-api-upload/{graph_version}/{creation_id}"
-    )
-    if not creation_id:
-        raise RuntimeError(f"Instagram container init returned no id: {init_data}")
+    max_attempts = 3
+    last_err: Exception | None = None
+    creation_id = ""
 
-    # 2. Upload local MP4 binary directly to rupload.facebook.com
-    logger.info("Instagram Reels: Uploading MP4 binary to rupload.facebook.com (container=%s)...", creation_id)
-    with video_path.open("rb") as f:
-        up_resp = requests.post(
-            upload_uri,
-            headers={
-                "Authorization": f"OAuth {token}",
-                "offset": "0",
-                "file_size": str(file_size),
-                "Content-Type": "application/octet-stream",
-            },
-            data=f,
-            timeout=(15, 180),
-        )
-    if up_resp.status_code >= 400:
-        raise RuntimeError(
-            f"Instagram binary upload failed (HTTP {up_resp.status_code}): {up_resp.text[:300]}"
-        )
+    for attempt in range(1, max_attempts + 1):
+        try:
+            # 1. Create resumable Reels container
+            logger.info(
+                "Instagram Reels: Creating resumable container for %s (%d bytes, attempt %d/%d)...",
+                video_path.name,
+                file_size,
+                attempt,
+                max_attempts,
+            )
+            init_resp = requests.post(
+                f"{base_graph}/{uid}/media",
+                data={
+                    "media_type": "REELS",
+                    "upload_type": "resumable",
+                    "caption": caption,
+                    "share_to_feed": "true",
+                    "access_token": token,
+                },
+                timeout=(10, 30),
+            )
+            if init_resp.status_code >= 400:
+                raise RuntimeError(
+                    f"Instagram container init failed (HTTP {init_resp.status_code}): {init_resp.text[:300]}"
+                )
+            init_data = init_resp.json()
+            creation_id = str(init_data.get("id") or "").strip()
+            upload_uri = str(init_data.get("uri") or "").strip() or (
+                f"https://rupload.facebook.com/ig-api-upload/{graph_version}/{creation_id}"
+            )
+            if not creation_id:
+                raise RuntimeError(f"Instagram container init returned no id: {init_data}")
+
+            # 2. Upload local MP4 bytes directly to rupload.facebook.com with exact Content-Length
+            # (raw bytes avoids chunked-encoding HTTP 400 ProcessingFailedError on Meta's edge servers)
+            logger.info(
+                "Instagram Reels: Uploading MP4 binary to rupload.facebook.com (container=%s, attempt %d/%d)...",
+                creation_id,
+                attempt,
+                max_attempts,
+            )
+            up_resp = requests.post(
+                upload_uri,
+                headers={
+                    "Authorization": f"OAuth {token}",
+                    "offset": "0",
+                    "file_size": str(file_size),
+                    "Content-Length": str(file_size),
+                },
+                data=video_bytes,
+                timeout=(15, 180),
+            )
+            if up_resp.status_code >= 400:
+                raise RuntimeError(
+                    f"Instagram binary upload failed (HTTP {up_resp.status_code}): {up_resp.text[:300]}"
+                )
+            last_err = None
+            break
+        except Exception as exc:
+            last_err = exc
+            if attempt < max_attempts:
+                delay = 5 * attempt
+                logger.warning(
+                    "Instagram Reels upload attempt %d/%d failed (%s); retrying with fresh container in %ds...",
+                    attempt,
+                    max_attempts,
+                    exc,
+                    delay,
+                )
+                time.sleep(delay)
+            else:
+                raise RuntimeError(str(last_err)) from last_err
 
     # 3. Poll status_code until FINISHED
     logger.info("Instagram Reels: Polling container %s until FINISHED...", creation_id)
