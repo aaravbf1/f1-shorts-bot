@@ -83,6 +83,11 @@ def detect_ffmpeg_cfr_flags(ffmpeg_bin: str) -> list[str]:
     return flags
 
 
+def _normalize_video_url(url: str) -> str:
+    """Strip query parameters and normalize casing/whitespace for strict deduplication."""
+    return str(url or "").split("?")[0].strip().lower()
+
+
 class UsedVideosStore:
     """Cross-video clip tracker backed by used_videos.json (capped at last 150 entries)."""
 
@@ -131,38 +136,44 @@ class UsedVideosStore:
         urls: set[str] = set()
         ids: set[str] = set()
         for entry in self.load_entries():
-            u = str(entry.get("url", "")).strip()
+            u = _normalize_video_url(entry.get("url", ""))
             vid = str(entry.get("id", "")).strip()
+            fhash = str(entry.get("file_hash", "")).strip()
             if u:
                 urls.add(u)
             if vid:
                 ids.add(vid)
+            if fhash:
+                ids.add(f"hash:{fhash}")
         return urls, ids
 
     def record_videos(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Append newly used video clip records and cap the ledger to the latest `max_entries`."""
+        """Append newly used video clip records (normalized URL, ID, file_hash) and cap ledger."""
         entries = self.load_entries()
-        existing_urls = {str(e.get("url", "")).strip() for e in entries}
+        existing_urls = {_normalize_video_url(e.get("url", "")) for e in entries}
         existing_ids = {str(e.get("id", "")).strip() for e in entries}
         now_iso = datetime.now(timezone.utc).isoformat()
 
         for item in items:
-            url = str(item.get("url", "")).strip()
+            raw_url = str(item.get("url", "")).strip()
+            norm_url = _normalize_video_url(raw_url)
             vid = str(item.get("id", "")).strip()
+            fhash = str(item.get("file_hash", "")).strip()
             source = str(item.get("source", "")).strip()
             title = str(item.get("title", "")).strip()
-            if not url or url in existing_urls or (vid and vid in existing_ids):
+            if not norm_url or norm_url in existing_urls or (vid and vid in existing_ids):
                 continue
             entries.append(
                 {
                     "id": vid,
-                    "url": url,
+                    "url": raw_url.split("?")[0].strip(),
+                    "file_hash": fhash,
                     "source": source,
                     "title": title[:120],
                     "used_at": now_iso,
                 }
             )
-            existing_urls.add(url)
+            existing_urls.add(norm_url)
             if vid:
                 existing_ids.add(vid)
 
@@ -414,6 +425,7 @@ def _search_wikimedia_videos(
     skip_ids: set[str],
     rejections: list[dict[str, str]],
     limit: int = 8,
+    offset: int = 0,
 ) -> list[dict[str, Any]]:
     """Search Wikimedia Commons for freely licensed .webm/.mp4 clips passing the strict relevance gate."""
     enforced_q = ensure_f1_query(query)
@@ -421,23 +433,26 @@ def _search_wikimedia_videos(
         return []
     candidates: list[dict[str, Any]] = []
     try:
+        params: dict[str, str] = {
+            "action": "query",
+            "format": "json",
+            "generator": "search",
+            "gsrnamespace": "6",
+            "gsrsearch": (
+                f"{enforced_q} filetype:video "
+                "-nascar -indycar -motogp -rally -drift -street -road -coupe -supercar "
+                "-goodwood -handshake -animation -gameplay"
+            ),
+            "gsrlimit": str(limit),
+            "prop": "videoinfo",
+            "viprop": "url|size|mime|mediatype|dimensions|duration|derivatives|extmetadata",
+        }
+        if offset > 0:
+            params["gsroffset"] = str(offset)
         resp = requests.get(
             COMMONS_API_URL,
             headers={"User-Agent": USER_AGENT},
-            params={
-                "action": "query",
-                "format": "json",
-                "generator": "search",
-                "gsrnamespace": "6",
-                "gsrsearch": (
-                    f"{enforced_q} filetype:video "
-                    "-nascar -indycar -motogp -rally -drift -street -road -coupe -supercar "
-                    "-goodwood -handshake -animation -gameplay"
-                ),
-                "gsrlimit": str(limit),
-                "prop": "videoinfo",
-                "viprop": "url|size|mime|mediatype|dimensions|duration|derivatives|extmetadata",
-            },
+            params=params,
             timeout=(10, VIDEO_HTTP_TIMEOUT_SEC),
         )
         if resp.status_code != 200:
@@ -479,7 +494,7 @@ def _search_wikimedia_videos(
                 rejections.append({"source": "wikimedia", "title": title, "reason": "no downloadable <=35MB .mp4/.webm stream"})
                 continue
             stream_url, ext = picked
-            if stream_url in skip_urls:
+            if _normalize_video_url(stream_url) in skip_urls or stream_url in skip_urls:
                 rejections.append({"source": "wikimedia", "title": title, "reason": "URL already in used_videos.json"})
                 continue
 
@@ -801,7 +816,9 @@ def fetch_and_prepare_scene_videos(
                 chosen_by_scene[idx] = {**cand, "match_reason": f"tier1b_topic_pool:{cand.get('match_reason', '')}"}
                 break
 
-    # V9 Hard Minimum Video Gate (Tier 1C): GUARANTEE >= 50% real moving F1 video clips in every Short!
+    # V9 Hard Minimum Video Gate (Tier 1C): fetch BRAND-NEW, subject-matched F1 video clips
+    # with Wikimedia pagination (gsroffset=0, 20, 40) and strict rival-team blocking.
+    # NEVER recycle old clips from used_videos.json!
     min_video_gate = max(1, math.ceil(len(scenes) * 0.50))
     if len(chosen_by_scene) < min_video_gate and scenes:
         hero_ents = extract_segment_entities(
@@ -812,9 +829,16 @@ def fetch_and_prepare_scene_videos(
         )
         broad_f1_queries: list[str] = []
         for tm in hero_ents.teams[:2]:
-            broad_f1_queries.append(f"{tm} Formula 1")
+            broad_f1_queries.extend([
+                f"{tm} Formula 1",
+                f"{tm} F1 2024",
+                f"{tm} F1 2025",
+                f"{tm} F1 pit stop",
+                f"{tm} F1 onboard",
+            ])
         for dr in hero_ents.drivers[:2]:
             broad_f1_queries.append(f"{dr} Formula 1")
+        # Team-neutral F1 track/action queries (never hardcode rival teams like Red Bull/Ferrari!)
         broad_f1_queries.extend([
             "Formula 1 Grand Prix",
             "Formula One race",
@@ -822,78 +846,80 @@ def fetch_and_prepare_scene_videos(
             "Formula 1 car",
             "Formula 1 overtake",
             "Formula 1 onboard",
+            "Formula 1 qualifying",
+            "Formula 1 practice",
             "Formula 1 Monza",
             "Formula 1 Silverstone",
             "Formula 1 Monaco",
             "Formula 1 Spa",
-            "Formula 1 Ferrari",
-            "Formula 1 Mercedes",
-            "Formula 1 Red Bull",
-            "Formula 1 McLaren",
         ])
         broad_entities = SegmentEntities(
             year=None,
-            drivers=[],
-            teams=[],
-            event_or_track="Grand Prix",
+            drivers=hero_ents.drivers,
+            teams=hero_ents.teams,
+            event_or_track=hero_ents.event_or_track or "Grand Prix",
             action_keywords=["race", "pit stop", "overtake"],
         )
         broad_cands: list[dict[str, Any]] = []
         broad_rejs: list[dict[str, str]] = []
         seen_broad_ids: set[str] = set()
-        for bq in broad_f1_queries:
+        for page_offset in (0, 20, 40):
             if len(broad_cands) >= (target_video_clips - len(chosen_by_scene)) + 4:
                 break
-            hits = _search_wikimedia_videos(bq, broad_entities, used_urls, used_ids, broad_rejs, limit=15)
-            for h in hits:
-                if h["id"] not in seen_broad_ids:
-                    seen_broad_ids.add(h["id"])
-                    broad_cands.append(h)
+            for bq in broad_f1_queries:
+                if len(broad_cands) >= (target_video_clips - len(chosen_by_scene)) + 4:
+                    break
+                hits = _search_wikimedia_videos(
+                    bq,
+                    broad_entities,
+                    used_urls,
+                    used_ids,
+                    broad_rejs,
+                    limit=15,
+                    offset=page_offset,
+                )
+                for h in hits:
+                    if h["id"] not in seen_broad_ids:
+                        seen_broad_ids.add(h["id"])
+                        broad_cands.append(h)
+
         unmatched_indices = [i for i in range(len(scenes)) if i not in chosen_by_scene]
         for idx in unmatched_indices:
             if len(chosen_by_scene) >= target_video_clips:
                 break
             for cand in broad_cands:
-                if cand["url"] in used_urls or cand["id"] in used_ids:
+                norm_u = _normalize_video_url(cand["url"])
+                if norm_u in used_urls or cand["url"] in used_urls or cand["id"] in used_ids:
                     continue
+                used_urls.add(norm_u)
                 used_urls.add(cand["url"])
                 used_ids.add(cand["id"])
-                chosen_by_scene[idx] = {**cand, "match_reason": f"tier1c_verified_f1_gate:{cand.get('match_reason', '')}"}
+                chosen_by_scene[idx] = {**cand, "match_reason": f"tier1c_fresh_f1_gate:{cand.get('match_reason', '')}"}
                 break
 
-    # V9 Hard >=50% Guarantee (Tier 1D): if unused Wikimedia pool is exhausted (no Pexels/Pixabay keys),
-    # recycle oldest verified F1 clips from used_videos.json (never repeating within the SAME Short!)
-    if len(chosen_by_scene) < min_video_gate and scenes:
-        in_video_urls = {c["url"] for c in chosen_by_scene.values()}
-        in_video_ids = {c["id"] for c in chosen_by_scene.values()}
-        recycled_entries = store.load_entries()
-        unmatched_indices = [i for i in range(len(scenes)) if i not in chosen_by_scene]
-        for idx in unmatched_indices:
-            if len(chosen_by_scene) >= min_video_gate:
-                break
-            for entry in recycled_entries:
-                u = str(entry.get("url") or "").strip()
-                vid = str(entry.get("id") or "").strip()
-                title = str(entry.get("title") or "").strip()
-                if not u or u in in_video_urls or (vid and vid in in_video_ids):
-                    continue
-                ext = ".mp4" if ".mp4" in u.lower() else ".webm"
-                in_video_urls.add(u)
-                if vid:
-                    in_video_ids.add(vid)
-                chosen_by_scene[idx] = {
-                    "id": vid or f"recycled:{hashlib.sha1(u.encode()).hexdigest()[:10]}",
-                    "url": u,
-                    "source": str(entry.get("source") or "wikimedia"),
-                    "title": title,
-                    "duration": 10.0,
-                    "ext": ext,
-                    "match_reason": "tier1d_verified_f1_recycle",
-                }
-                break
+    for idx in range(len(scenes)):
+        ent = entities_by_scene[idx]
+        subj = ", ".join(ent.teams + ent.drivers) or ent.event_or_track or "F1"
+        if idx in chosen_by_scene:
+            c = chosen_by_scene[idx]
+            logger.info(
+                "[V9 Media] Segment %d/%d | VIDEO | NEW | subject=%s | title=%s | url=%s",
+                idx + 1,
+                len(scenes),
+                subj,
+                c.get("title", "")[:60],
+                c.get("url", "")[:90],
+            )
+        else:
+            logger.info(
+                "[V9 Media] Segment %d/%d | IMAGE (Tier 2) | subject=%s",
+                idx + 1,
+                len(scenes),
+                subj,
+            )
 
     logger.info(
-        "Tier 1 Video Selection (V9): %d/%d segment(s) matched F1 video clips (target=%d, min_gate=%d, ratio=%.0f%%).",
+        "Tier 1 Video Selection (V9): %d/%d segment(s) matched NEW F1 video clips (target=%d, min_gate=%d, ratio=%.0f%%).",
         len(chosen_by_scene),
         len(scenes),
         target_video_clips,

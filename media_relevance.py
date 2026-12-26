@@ -951,6 +951,22 @@ def evaluate_media_candidate(
                     f"hard year block: wrong-era year {older_era[:2]} vs target {target_year}",
                 )
 
+    # 3.5. V9 Rival-Team Conflict Gate: if the segment/topic is about specific team(s) (e.g., Alpine),
+    # REJECT any candidate tagged with a DIFFERENT rival F1 team (e.g., Red Bull, Ferrari)
+    # unless that rival team is also mentioned in the segment/topic.
+    if entities.all_teams:
+        allowed_teams = {t.lower() for t in entities.all_teams}
+        for canon_team, aliases in TEAM_ALIASES.items():
+            if canon_team.lower() in allowed_teams:
+                continue
+            for alias in aliases:
+                alias_re = r"(?<![a-z0-9])" + re.escape(alias) + r"(?![a-z0-9])"
+                if re.search(alias_re, combined_meta):
+                    return (
+                        False,
+                        f"rival team conflict: mentions '{canon_team}' (expected {entities.all_teams})",
+                    )
+
     # 4. Hard Topic Match against segment/topic entities
     has_specific_entities = bool(
         entities.effective_event_or_track or entities.all_drivers or entities.all_teams
