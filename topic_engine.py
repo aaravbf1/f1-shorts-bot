@@ -22,8 +22,10 @@ from config import (
     GCP_LOCATION,
     GCP_PROJECT_ID,
     GEMINI_API_KEY,
+    HISTORIC_COOLDOWN_UPLOADS,
     HTTP_TIMEOUT_SEC,
     LLM_CALL_TIMEOUT_SEC,
+    MODERN_ERA_CUTOFF_YEAR,
     USE_DIRECT_GEMINI_API,
     VERTEX_ENABLED,
     WINNING_CATEGORY_BOOST,
@@ -447,6 +449,22 @@ async def _discover_topic_for_category(
         "or rock-solid Formula 1 historical/rule records. Return ONLY valid JSON matching the requested schema."
     )
 
+    era_mode = _determine_era_mode(history_store, reserved_topics)
+    if era_mode == "modern":
+        era_directive = (
+            f"ERA REQUIREMENT (V11 80/20 RULE — MODERN ERA MANDATORY): "
+            f"This Short MUST be from {MODERN_ERA_CUTOFF_YEAR} to the present ({MODERN_ERA_CUTOFF_YEAR}-2026) — "
+            "including the 2010s V8/hybrid eras, Vettel, Hamilton, Rosberg, Verstappen, Leclerc, Norris, Piastri, "
+            "modern rules/loopholes, car tech, and current-season storylines. "
+            f"STRICTLY FORBIDDEN: Do NOT pick any driver, race, or story from before {MODERN_ERA_CUTOFF_YEAR}."
+        )
+    else:
+        era_directive = (
+            f"ERA REQUIREMENT (V11 80/20 RULE — 1-IN-5 CLASSIC/HISTORIC SLOT): "
+            f"This is the 1-in-5 Classic/Historic slot — pick an iconic Formula 1 story from BEFORE {MODERN_ERA_CUTOFF_YEAR} "
+            "(1950s–2009, e.g. Senna, Prost, Lauda, Hunt, Piquet, Mansell, Schumacher, 1970s–2000s history)."
+        )
+
     rejection_notes: list[str] = []
     for attempt in range(1, max_attempts + 1):
         live_news_block = (
@@ -471,6 +489,7 @@ async def _discover_topic_for_category(
             f"CATEGORY: {category['label']}\n"
             f"CATEGORY FOCUS: {category['description']}\n"
             f"CREATIVE ANGLE LENS FOR VARIETY: {angle_lens}\n"
+            f"{era_directive}\n"
             f"{live_news_block}\n"
             f"PERMANENT UPLOAD HISTORY — STRICT EXCLUSION LIST (BAN ALL LISTED TOPICS, DRIVER-INCIDENTS & SIMILAR ANGLES):\n"
             f"{history_ledger}\n\n"
@@ -481,8 +500,10 @@ async def _discover_topic_for_category(
         )
 
         logger.info(
-            "Generating unique topic for category '%s' [seed=%d] (attempt %d/%d)...",
+            "Generating unique topic for category '%s' [era=%s, cutoff=%d, seed=%d] (attempt %d/%d)...",
             category["label"],
+            era_mode,
+            MODERN_ERA_CUTOFF_YEAR,
             run_seed,
             attempt,
             max_attempts,
@@ -502,6 +523,13 @@ async def _discover_topic_for_category(
             continue
 
         norm_slug = slugify(candidate.topic_slug or candidate.working_title)
+        cand_blob = f"{norm_slug} {candidate.working_title} {candidate.angle} {' '.join(candidate.verified_facts)}"
+        if era_mode == "modern" and _is_pre_cutoff_entry(cand_blob, MODERN_ERA_CUTOFF_YEAR):
+            reason = f"V11 80/20 era gate requires {MODERN_ERA_CUTOFF_YEAR}-present (pre-{MODERN_ERA_CUTOFF_YEAR} blocked)"
+            logger.warning("Topic '%s' rejected by V11 era gate: %s", norm_slug, reason)
+            rejection_notes.append(f"{norm_slug} ({candidate.working_title}) -> REJECTED: {reason}")
+            continue
+
         is_dup, reason = history_store.is_duplicate(
             topic_slug=norm_slug,
             title=candidate.working_title,
@@ -513,7 +541,8 @@ async def _discover_topic_for_category(
             topic_dict["topic_slug"] = norm_slug
             topic_dict["category"] = category["id"]
             topic_dict["category_label"] = category["label"]
-            logger.info("Verified unique topic [%s]: %s (passed >40%% anti-repeat check)", category["id"], norm_slug)
+            topic_dict["era_mode"] = era_mode
+            logger.info("Verified unique topic [%s | era=%s]: %s (passed >40%% anti-repeat check)", category["id"], era_mode, norm_slug)
             return topic_dict
 
         logger.warning("Topic '%s' rejected for >40%% overlap: %s", norm_slug, reason)
@@ -522,6 +551,41 @@ async def _discover_topic_for_category(
     raise RuntimeError(
         f"Failed to generate a non-repeating topic for category '{category['label']}' after {max_attempts} attempts."
     )
+
+
+_CLASSIC_PRE_2010_MARKERS = (
+    "senna", "prost", "lauda", "james hunt", "piquet", "mansell", "fangio",
+    "jim clark", "brabham", "stirling moss", "rindt", "jackie stewart",
+    "villeneuve", "hakkinen", "häkk", "fittipaldi", "ascari", "hawthorn",
+    "surtees", "simtek", "tyrrell", "benetton", "jordan gp",
+)
+
+
+def _is_pre_cutoff_entry(text: str, cutoff_year: int = MODERN_ERA_CUTOFF_YEAR) -> bool:
+    """Return True if a topic/history entry is Classic/Historic (before `cutoff_year`, i.e. < 2010)."""
+    low = (text or "").lower()
+    years = [int(y) for y in re.findall(r"\b(19[5-9]\d|20[0-2]\d)\b", low)]
+    if years:
+        return max(years) < cutoff_year
+    return any(m in low for m in _CLASSIC_PRE_2010_MARKERS)
+
+
+def _determine_era_mode(
+    history_store: HistoryStore,
+    reserved_topics: list[dict[str, str]],
+    cutoff_year: int = MODERN_ERA_CUTOFF_YEAR,
+    cooldown: int = HISTORIC_COOLDOWN_UPLOADS,
+) -> str:
+    """Enforce V11 80/20 era split via history.json: if any of the last 4 uploads was pre-2010, force 'modern'."""
+    recent_texts: list[str] = []
+    for entry in history_store.get_all()[-cooldown:]:
+        recent_texts.append(f"{entry.get('topic_slug', '')} {entry.get('title', '')} {entry.get('angle', '')}")
+    for res in reserved_topics:
+        recent_texts.append(f"{res.get('topic_slug', '')} {res.get('title', '')} {res.get('angle', '')}")
+    window = recent_texts[-cooldown:]
+    if any(_is_pre_cutoff_entry(t, cutoff_year) for t in window):
+        return "modern"
+    return "classic" if len(window) >= cooldown else "modern"
 
 
 def _weighted_sample_categories(
