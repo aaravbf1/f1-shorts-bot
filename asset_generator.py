@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import requests
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
 
@@ -160,6 +161,32 @@ EXCLUDED_IMAGE_PATTERNS = (
     "exhibition",
     "museum",
     "musée",
+    "blueprint",
+    "schematic",
+    "outline",
+    "infographic",
+    "wiki_map",
+    "commons_svg",
+    "circuit_map",
+    "merch",
+    "merchandise",
+    "store",
+    "shop",
+    "boutique",
+    "gift_shop",
+    "souvenir",
+    "t-shirt",
+    "tshirt",
+    "hoodie",
+    "fan_zone",
+    "hospitality",
+    "paddock_club",
+    "catering",
+    "food",
+    "airport",
+    "walkway",
+    "kiosk",
+    "booth",
 )
 
 FALLBACK_F1_PHOTO_QUERIES = [
@@ -700,6 +727,23 @@ def _download_verified_photo(url: str) -> Path | None:
             with Image.open(raw_path) as im:
                 im = ImageOps.exif_transpose(im).convert("RGB")
                 if im.width < 700 or im.height < 400:
+                    return None
+                # V9: Reject grayscale/B&W wireframes, SVG diagrams, and high-flat-area graphics
+                probe = im.resize((128, 128), Image.Resampling.BILINEAR)
+                arr = np.asarray(probe, dtype=np.float32)
+                chroma = np.max(arr, axis=2) - np.min(arr, axis=2)
+                mean_chroma = float(np.mean(chroma))
+                luma = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
+                luma_std = float(np.std(luma))
+                extreme_bw = float(np.mean((luma > 242) | (luma < 12)))
+                if mean_chroma < 14.0 or luma_std < 18.0 or extreme_bw > 0.68:
+                    logger.info(
+                        "Rejected non-photo/diagram image (%s): chroma=%.1f std=%.1f bw=%.2f",
+                        url[:72],
+                        mean_chroma,
+                        luma_std,
+                        extreme_bw,
+                    )
                     return None
                 # Cap max dimension at 1920px for crisp quality + fast MoviePy rendering
                 im.thumbnail((1920, 1920), Image.Resampling.LANCZOS)
