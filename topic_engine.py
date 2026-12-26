@@ -427,7 +427,7 @@ async def _discover_topic_for_category(
     live_headlines_cache: str,
     angle_lens: str,
     run_seed: int,
-    max_attempts: int = 3,
+    max_attempts: int = 5,
 ) -> dict[str, Any]:
     """Select 1 verified, non-repeating F1 topic in a single fast quota-friendly LLM call."""
     today_str = datetime.now().strftime("%B %d, %Y")
