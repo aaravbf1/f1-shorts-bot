@@ -45,6 +45,8 @@ jobs:
           TOKEN_JSON: ${{ secrets.TOKEN_JSON }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          YOUTUBE_COOKIES: ${{ secrets.YOUTUBE_COOKIES }}
+          YOUTUBE_COOKIES_FILE: "/tmp/yt_cookies.txt"
           IG_USER_ID: ${{ secrets.IG_USER_ID }}
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
           PRIVACY_STATUS: public
@@ -56,7 +58,16 @@ jobs:
           LLM_CALL_TIMEOUT_SEC: "30"
           HTTP_TIMEOUT_SEC: "15"
         run: |
+          if [ -n "$YOUTUBE_COOKIES" ]; then
+            printf '%s\n' "$YOUTUBE_COOKIES" > /tmp/yt_cookies.txt
+            chmod 600 /tmp/yt_cookies.txt
+          fi
           python -u main.py
+
+      - name: Cleanup temporary cookies
+        if: always()
+        run: |
+          rm -f /tmp/yt_cookies.txt
 
       - name: Commit and push updated history.json, used_images.json, and used_videos.json
         if: always()

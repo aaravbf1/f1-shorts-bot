@@ -62,6 +62,18 @@ USER_AGENT = "F1ShortsEngine/2.0 (https://github.com/aaravbf1/f1-shorts-bot)"
 
 YTDLP_CLIP_MAX_SEC = 4.0  # Strict 2-4s fair-use transformative clip cap
 MIN_REQUIRED_VIDEO_RATIO = 0.50  # Hard fail-safe: never upload a <50% video slideshow
+BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+
+def _get_ytdlp_cookies_args() -> list[str]:
+    """Return ['--cookies', path] if YOUTUBE_COOKIES_FILE exists and is non-empty (never logs contents)."""
+    cpath = os.getenv("YOUTUBE_COOKIES_FILE", "/tmp/yt_cookies.txt").strip()
+    if cpath and Path(cpath).is_file() and Path(cpath).stat().st_size > 20:
+        return ["--cookies", cpath]
+    return []
 
 
 class InsufficientVideoCoverageError(RuntimeError):
@@ -600,13 +612,21 @@ def _download_ytdlp_short_clip(
     dest_path: Path,
     max_sec: float = YTDLP_CLIP_MAX_SEC,
 ) -> Path | None:
-    """Download a strict 2-4 second muted fair-use excerpt via yt-dlp."""
+    """Download a strict 2-4 second muted fair-use excerpt via yt-dlp (uses YOUTUBE_COOKIES if configured)."""
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     dur = max(2.0, min(4.0, float(max_sec)))
+    cookies_args = _get_ytdlp_cookies_args()
     cmd = [
         "yt-dlp",
         "--no-warnings",
         "--quiet",
+        "--user-agent",
+        BROWSER_USER_AGENT,
+        "--retries",
+        "3",
+        "--fragment-retries",
+        "3",
+        *cookies_args,
         "-f",
         "bestvideo[height<=1080][ext=mp4]/best[height<=1080][ext=mp4]/best",
         "--download-sections",
@@ -617,11 +637,14 @@ def _download_ytdlp_short_clip(
         url,
     ]
     try:
-        subprocess.run(cmd, capture_output=True, check=True, timeout=30)
-        if dest_path.exists() and dest_path.stat().st_size > 16_384:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=35)
+        if proc.returncode == 0 and dest_path.exists() and dest_path.stat().st_size > 16_384:
             return dest_path
+        err_line = (proc.stderr or proc.stdout or f"exit={proc.returncode}").strip().splitlines()[-1][:140]
+        logger.warning("yt-dlp excerpt download failed (%s): %s", url[:60], err_line)
+        dest_path.unlink(missing_ok=True)
     except Exception as exc:
-        logger.debug("yt-dlp excerpt download failed (%s): %s", url[:60], exc)
+        logger.warning("yt-dlp excerpt download error (%s): %s", url[:60], exc)
         dest_path.unlink(missing_ok=True)
     return None
 
@@ -767,8 +790,13 @@ def search_strict_videos_for_segment(
                 seen_ids.add(vid)
                 accepted.append(it)
 
-    # V8: Cast a wider HD net (+50% video clip frequency) while keeping the strict F1 relevance gate
-    if pexels_key:
+    # V11: Prioritize yt-dlp (real topic-matched F1 moments) FIRST, then fall back to Pexels/Pixabay/Wikimedia
+    for q in queries[:3]:
+        _add(_search_ytdlp_fair_use_clips(q, entities, skip_urls, skip_ids, rejections, limit=5))
+        if len(accepted) >= 6:
+            break
+
+    if pexels_key and len(accepted) < 6:
         for q in queries[:3]:
             _add(_search_pexels_videos(q, pexels_key, entities, skip_urls, skip_ids, rejections, limit=12))
             if len(accepted) >= 6:
@@ -783,12 +811,6 @@ def search_strict_videos_for_segment(
     if len(accepted) < 6:
         for q in queries[:5]:
             _add(_search_wikimedia_videos(q, entities, skip_urls, skip_ids, rejections, limit=12))
-            if len(accepted) >= 6:
-                break
-
-    if len(accepted) < 6:
-        for q in queries[:3]:
-            _add(_search_ytdlp_fair_use_clips(q, entities, skip_urls, skip_ids, rejections, limit=5))
             if len(accepted) >= 6:
                 break
 
@@ -1113,11 +1135,20 @@ def fetch_and_prepare_scene_videos(
             store.max_entries,
         )
 
+    src_counts = {"ytdlp": 0, "pexels": 0, "pixabay": 0, "wikimedia": 0}
+    for item in prepared.values():
+        s = str(item.get("source") or "wikimedia").lower()
+        src_counts[s] = src_counts.get(s, 0) + 1
     logger.info(
-        "Tier 1 Strict Video Gate finished in %.1fs: %d/%d segment(s) passed video gate (%d routed to Tier 2 exact-topic photo).",
+        "Tier 1 Strict Video Gate finished in %.1fs: %d/%d segment(s) passed video gate "
+        "[sources: yt-dlp=%d, pexels=%d, pixabay=%d, wikimedia=%d] (%d routed to Tier 2 exact-topic photo).",
         time.monotonic() - t0,
         len(prepared),
         len(scenes),
+        src_counts["ytdlp"],
+        src_counts["pexels"],
+        src_counts["pixabay"],
+        src_counts["wikimedia"],
         max(0, len(scenes) - len(prepared)),
     )
     # V11 Hard Fail-Safe: NEVER allow a <50% video slideshow to render/upload in live runs!
