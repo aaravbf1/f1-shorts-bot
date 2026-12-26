@@ -49,7 +49,7 @@ jobs:
           IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
           PRIVACY_STATUS: public
           YOUTUBE_PRIVACY_STATUS: public
-          TTS_VOICE: "en-US-AndrewMultilingualNeural"
+          TTS_VOICE: "en-US-BrianMultilingualNeural"
           TTS_RATE: "+3%"
           TTS_PITCH: "+0Hz"
           INTER_BEAT_GAP_SEC: "0.25"

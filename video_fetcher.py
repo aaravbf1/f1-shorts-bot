@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 import os
 import subprocess
 import time
@@ -28,8 +29,12 @@ import requests
 
 from config import (
     FFMPEG_TIMEOUT_SEC,
+    MAX_VIDEO_CLIPS_PER_SHORT,
+    MIN_VIDEO_HEIGHT,
+    MIN_VIDEO_WIDTH,
     PEXELS_API_KEY,
     PIXABAY_API_KEY,
+    TARGET_VIDEO_CLIP_RATIO,
     USED_VIDEOS_FILE,
     USED_VIDEOS_MAX_ENTRIES,
     VIDEO_FPS,
@@ -179,7 +184,7 @@ def _extract_extmetadata_text(extmeta: dict[str, Any] | None) -> str:
 
 
 def _pick_wikimedia_video_stream(vi: dict[str, Any]) -> tuple[str, str] | None:
-    """Pick the cleanest downloadable .mp4/.webm URL (<= VIDEO_MAX_BYTES) from Wikimedia videoinfo."""
+    """Pick the cleanest HD downloadable .mp4/.webm URL (>=720p, <= VIDEO_MAX_BYTES) from Wikimedia videoinfo."""
     orig_url = str(vi.get("url") or "").strip()
     orig_mime = str(vi.get("mime") or "").lower()
     orig_size = int(vi.get("size") or 0)
@@ -189,8 +194,8 @@ def _pick_wikimedia_video_stream(vi: dict[str, Any]) -> tuple[str, str] | None:
     if (
         orig_url
         and orig_mime in {"video/webm", "video/mp4"}
-        and orig_w >= 480
-        and orig_h >= 360
+        and orig_w >= MIN_VIDEO_WIDTH
+        and orig_h >= MIN_VIDEO_HEIGHT
         and (0 < orig_size <= VIDEO_MAX_BYTES)
     ):
         ext = ".mp4" if orig_mime == "video/mp4" else ".webm"
@@ -207,7 +212,7 @@ def _pick_wikimedia_video_stream(vi: dict[str, Any]) -> tuple[str, str] | None:
         dtype = str(d.get("type") or "").lower()
         w = int(d.get("width") or 0)
         h = int(d.get("height") or 0)
-        if w < 480 or h < 360:
+        if w < MIN_VIDEO_WIDTH or h < MIN_VIDEO_HEIGHT:
             continue
         if "webm" in dtype or src.lower().endswith(".webm"):
             ext = ".webm"
@@ -215,14 +220,12 @@ def _pick_wikimedia_video_stream(vi: dict[str, Any]) -> tuple[str, str] | None:
             ext = ".mp4"
         else:
             continue
-        if 640 <= h <= 800:
-            score = 100
-        elif h > 800:
-            score = 80
-        elif 440 <= h < 640:
-            score = 60
+        if h >= 1000:
+            score = 120
+        elif h >= 720:
+            score = 95
         else:
-            score = 20
+            score = 50
         ranked.append((score, src, ext))
 
     if ranked:
@@ -292,9 +295,9 @@ def _search_pexels_videos(
                     continue
                 w = int(vf.get("width") or 0)
                 h = int(vf.get("height") or 0)
-                if w < 480 or h < 480 or max(w, h) > 2560:
+                if max(w, h) < MIN_VIDEO_WIDTH or min(w, h) < MIN_VIDEO_HEIGHT or max(w, h) > 3840:
                     continue
-                score = (100 if h >= w else 50) + (40 if 720 <= min(w, h) <= 1080 else 10)
+                score = (120 if h >= w else 60) + (80 if min(w, h) >= 1080 else 40)
                 if score > best_score:
                     best_score = score
                     best_file = vf
@@ -373,7 +376,7 @@ def _search_pixabay_videos(
 
             videos_obj = hit.get("videos") or {}
             chosen_url = ""
-            for tier in ("medium", "large", "small"):
+            for tier in ("large", "medium"):
                 tier_info = videos_obj.get(tier) or {}
                 u = str(tier_info.get("url") or "").strip()
                 w = int(tier_info.get("width") or 0)
@@ -381,7 +384,7 @@ def _search_pixabay_videos(
                 size = int(tier_info.get("size") or 0)
                 if not u or u in skip_urls:
                     continue
-                if w >= 640 and h >= 360 and (size == 0 or size <= VIDEO_MAX_BYTES):
+                if w >= MIN_VIDEO_WIDTH and h >= MIN_VIDEO_HEIGHT and (size == 0 or size <= VIDEO_MAX_BYTES):
                     chosen_url = u
                     break
             if not chosen_url:
@@ -635,24 +638,23 @@ def search_strict_videos_for_segment(
                 seen_ids.add(vid)
                 accepted.append(it)
 
-    # 1. Wikimedia Commons first for exact historical/F1 event/driver clips (richest real F1 metadata),
-    # plus Pexels & Pixabay when configured—ALL must pass the same strict relevance gate!
+    # V8: Cast a wider HD net (+50% video clip frequency) while keeping the strict F1 relevance gate
     if pexels_key:
-        for q in queries[:2]:
-            _add(_search_pexels_videos(q, pexels_key, entities, skip_urls, skip_ids, rejections, limit=6))
-            if len(accepted) >= 3:
-                break
-
-    if pixabay_key and len(accepted) < 3:
-        for q in queries[:2]:
-            _add(_search_pixabay_videos(q, pixabay_key, entities, skip_urls, skip_ids, rejections, limit=6))
-            if len(accepted) >= 3:
-                break
-
-    if len(accepted) < 3:
         for q in queries[:3]:
-            _add(_search_wikimedia_videos(q, entities, skip_urls, skip_ids, rejections, limit=6))
-            if len(accepted) >= 3:
+            _add(_search_pexels_videos(q, pexels_key, entities, skip_urls, skip_ids, rejections, limit=12))
+            if len(accepted) >= 6:
+                break
+
+    if pixabay_key and len(accepted) < 6:
+        for q in queries[:3]:
+            _add(_search_pixabay_videos(q, pixabay_key, entities, skip_urls, skip_ids, rejections, limit=12))
+            if len(accepted) >= 6:
+                break
+
+    if len(accepted) < 6:
+        for q in queries[:5]:
+            _add(_search_wikimedia_videos(q, entities, skip_urls, skip_ids, rejections, limit=12))
+            if len(accepted) >= 6:
                 break
 
     return accepted, queries, rejections
@@ -737,6 +739,10 @@ def fetch_and_prepare_scene_videos(
     used_urls: set[str] = set(global_used_urls)
     used_ids: set[str] = set(global_used_ids)
     chosen_by_scene: dict[int, dict[str, Any]] = {}
+    target_video_clips = min(
+        MAX_VIDEO_CLIPS_PER_SHORT,
+        max(1, math.ceil(len(scenes) * TARGET_VIDEO_CLIP_RATIO)),
+    )
 
     for idx in range(len(scenes)):
         cands, queries_used, rejections = search_results.get(idx, ([], [], []))
@@ -754,6 +760,8 @@ def fetch_and_prepare_scene_videos(
                 rej["title"][:56],
                 rej["reason"],
             )
+        if len(chosen_by_scene) >= target_video_clips:
+            continue
         for cand in cands:
             if cand["url"] in used_urls or cand["id"] in used_ids:
                 continue
@@ -761,6 +769,43 @@ def fetch_and_prepare_scene_videos(
             used_ids.add(cand["id"])
             chosen_by_scene[idx] = cand
             break
+
+    # V8 Tier 1B Topic-Video Pool: if narrow per-scene queries yielded fewer clips than our +50%
+    # target (up to 65% of segments / max 6 clips), search the overall video's hero entities
+    # under the exact same strict F1-only + Hard Year Block gate to boost moving footage density.
+    if len(chosen_by_scene) < target_video_clips and scenes:
+        hero_entities = extract_segment_entities(
+            segment_text=topic_context,
+            visual_query=str(script_data.get("title") or ""),
+            fallback_query=str(script_data.get("angle") or ""),
+            topic_context=topic_context,
+        )
+        pool_cands, _, _ = search_strict_videos_for_segment(
+            hero_entities,
+            skip_urls=used_urls,
+            skip_ids=used_ids,
+            pexels_key=pexels_key,
+            pixabay_key=pixabay_key,
+        )
+        unmatched_indices = [i for i in range(len(scenes)) if i not in chosen_by_scene]
+        for idx in unmatched_indices:
+            if len(chosen_by_scene) >= target_video_clips:
+                break
+            for cand in pool_cands:
+                if cand["url"] in used_urls or cand["id"] in used_ids:
+                    continue
+                used_urls.add(cand["url"])
+                used_ids.add(cand["id"])
+                chosen_by_scene[idx] = {**cand, "match_reason": f"tier1b_topic_pool:{cand.get('match_reason', '')}"}
+                break
+
+    logger.info(
+        "Tier 1 Video Selection (V8): %d/%d segment(s) matched HD video clips (target=%d, ratio=%.0f%%).",
+        len(chosen_by_scene),
+        len(scenes),
+        target_video_clips,
+        TARGET_VIDEO_CLIP_RATIO * 100,
+    )
 
     prepared: dict[int, dict[str, Any]] = {}
     verified_records: list[dict[str, Any]] = []

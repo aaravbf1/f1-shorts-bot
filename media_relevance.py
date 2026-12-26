@@ -773,8 +773,11 @@ def build_video_search_queries(entities: SegmentEntities) -> list[str]:
         _add([primary_team, action, "F1"])
     elif primary_team:
         _add([primary_team, "F1"])
+    if year:
+        _add([year, "Formula 1"])
+        _add([year, "Formula One Grand Prix"])
 
-    return queries[:5]
+    return queries[:7]
 
 
 def _entity_matches_metadata(entities: SegmentEntities, haystack_lower: str) -> list[str]:

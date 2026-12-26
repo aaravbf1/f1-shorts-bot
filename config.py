@@ -32,7 +32,14 @@ TOKEN_FILE = BASE_DIR / "token.json"
 PEXELS_API_KEY = os.getenv("PEXELS_API_KEY", "").strip()
 PIXABAY_API_KEY = os.getenv("PIXABAY_API_KEY", "").strip()
 VIDEO_HTTP_TIMEOUT_SEC = int(os.getenv("VIDEO_HTTP_TIMEOUT_SEC", "25"))
-VIDEO_MAX_BYTES = int(os.getenv("VIDEO_MAX_BYTES", str(35 * 1024 * 1024)))
+VIDEO_MAX_BYTES = int(os.getenv("VIDEO_MAX_BYTES", str(45 * 1024 * 1024)))
+# V8: +50% video clip frequency target (~60-65% of segments, up to 6 moving clips per Short)
+TARGET_VIDEO_CLIP_RATIO = float(os.getenv("TARGET_VIDEO_CLIP_RATIO", "0.65"))
+MAX_VIDEO_CLIPS_PER_SHORT = int(os.getenv("MAX_VIDEO_CLIPS_PER_SHORT", "6"))
+MIN_VIDEO_WIDTH = int(os.getenv("MIN_VIDEO_WIDTH", "1280"))
+MIN_VIDEO_HEIGHT = int(os.getenv("MIN_VIDEO_HEIGHT", "720"))
+MIN_PHOTO_WIDTH = int(os.getenv("MIN_PHOTO_WIDTH", "1080"))
+MIN_PHOTO_HEIGHT = int(os.getenv("MIN_PHOTO_HEIGHT", "600"))
 
 # Optional Instagram Reels auto-posting via Meta Graph API (skipped cleanly if unset)
 IG_USER_ID = os.getenv("IG_USER_ID", "").strip()
@@ -66,14 +73,15 @@ TTS_TIMEOUT_SEC = float(os.getenv("TTS_TIMEOUT_SEC", "45"))
 FFMPEG_TIMEOUT_SEC = int(os.getenv("FFMPEG_TIMEOUT_SEC", "120"))
 YOUTUBE_HTTP_TIMEOUT_SEC = int(os.getenv("YOUTUBE_HTTP_TIMEOUT_SEC", "60"))
 
-# TTS configuration (Shorts v4.1: warm conversational neural narrator +3% pacing, 0.25s breath pauses)
-TTS_VOICE = os.getenv("TTS_VOICE", "en-US-AndrewMultilingualNeural").strip()
+# TTS configuration (V8: warm, expressive neural storyteller voice +3% pacing, 0.25s breath pauses)
+TTS_VOICE = os.getenv("TTS_VOICE", "en-US-BrianMultilingualNeural").strip()
 TTS_RATE = os.getenv("TTS_RATE", "+3%").strip()
 TTS_PITCH = os.getenv("TTS_PITCH", "+0Hz").strip()
 TTS_INTER_REQUEST_DELAY_SEC = float(os.getenv("TTS_INTER_REQUEST_DELAY_SEC", "0.6"))
 TTS_VOICE_ROTATION = (
-    "en-US-AndrewMultilingualNeural",
     "en-US-BrianMultilingualNeural",
+    "en-US-AndrewMultilingualNeural",
+    "en-GB-RyanNeural",
     "en-US-ChristopherNeural",
 )
 INTER_BEAT_GAP_SEC = float(os.getenv("INTER_BEAT_GAP_SEC", "0.25"))

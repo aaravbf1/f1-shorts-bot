@@ -102,7 +102,7 @@ def parse_args() -> argparse.Namespace:
 
 def run_pipeline(args: argparse.Namespace) -> int:
     logger = logging.getLogger("main")
-    logger.info("[Shorts v4] Pipeline initialized")
+    logger.info("[Shorts V8] Pipeline initialized")
     ensure_directories()
     materialize_credentials_from_env()
     ensure_all_assets()

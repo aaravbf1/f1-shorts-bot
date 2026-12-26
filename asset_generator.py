@@ -25,6 +25,8 @@ from config import (
     BACKGROUNDS_DIR,
     FONTS_DIR,
     HTTP_TIMEOUT_SEC,
+    MIN_PHOTO_HEIGHT,
+    MIN_PHOTO_WIDTH,
     PHOTOS_DIR,
     SAFE_LEFT,
     SAFE_RIGHT,
@@ -482,7 +484,7 @@ def _query_wikimedia_raw(gsrsearch: str, limit: int) -> dict[str, Any]:
             "gsrlimit": limit,
             "prop": "imageinfo",
             "iiprop": "url|size|mime|extmetadata",
-            "iiurlwidth": 1600,
+            "iiurlwidth": 1920,
         },
         headers=WIKIMEDIA_HEADERS,
         timeout=(6, min(12, HTTP_TIMEOUT_SEC)),
@@ -559,6 +561,12 @@ def _search_wikimedia_commons(
             if rejections is not None and title:
                 rejections.append({"source": "wikimedia", "title": title, "reason": f"invalid size/mime/pattern ({w}x{h} {mime})"})
             continue
+        # V8 HD quality filter: require crisp high-res (>=1080px landscape or >=900px portrait)
+        is_portrait = h >= w
+        if (is_portrait and (w < 900 or h < 1080)) or (not is_portrait and (w < MIN_PHOTO_WIDTH or h < MIN_PHOTO_HEIGHT)):
+            if rejections is not None and title:
+                rejections.append({"source": "wikimedia", "title": title, "reason": f"low resolution ({w}x{h})"})
+            continue
 
         if entities is not None:
             ok, reason = evaluate_media_candidate(
@@ -578,8 +586,9 @@ def _search_wikimedia_commons(
         term_hits = sum(1 for qt in query_terms if qt in title_l)
         exact_year_bonus = 3500.0 if (target_year and target_year in extract_years_from_text(title)) else 0.0
         aspect = w / max(1, h)
+        hd_bonus = 1200.0 if max(w, h) >= 1920 else 0.0
         portrait_bonus = 1.6 if aspect <= 1.15 else (1.2 if aspect <= 1.55 else 0.85)
-        score = exact_year_bonus + (term_hits * 2200.0) + (min(w, 2200) * portrait_bonus)
+        score = exact_year_bonus + hd_bonus + (term_hits * 2200.0) + (min(w, 2200) * portrait_bonus)
         candidates.append({"title": title, "url": url, "width": w, "height": h, "score": score})
 
     candidates.sort(key=lambda c: c["score"], reverse=True)
@@ -612,7 +621,7 @@ def _search_wikipedia_pageimages(
                 "gsrlimit": limit,
                 "prop": "pageimages|description",
                 "piprop": "original|thumbnail",
-                "pithumbsize": 1400,
+                "pithumbsize": 1920,
             },
             headers=WIKIMEDIA_HEADERS,
             timeout=HTTP_TIMEOUT_SEC,
@@ -633,7 +642,7 @@ def _search_wikipedia_pageimages(
         url = str(img_info.get("source") or "")
         w = int(img_info.get("width") or 0)
         h = int(img_info.get("height") or 0)
-        if not url or w < 800 or h < 450:
+        if not url or w < MIN_PHOTO_WIDTH or h < MIN_PHOTO_HEIGHT:
             continue
         mime = "image/png" if url.lower().endswith(".png") else "image/jpeg"
         if url.lower().endswith(".svg") or not _is_valid_photo_candidate(url + " " + title, w, h, mime):
@@ -1377,11 +1386,13 @@ def generate_high_click_thumbnail(
     fonts: dict[str, Path],
     output_path: Path,
 ) -> Path:
-    """Generate a vibrant, high-contrast 1080x1920 custom YouTube Shorts thumbnail (< 2 MB JPEG)."""
-    # 1. Start with full-bleed dramatic real F1 photo
-    base = compose_full_bleed_vertical_photo(hero_photo_path, VIDEO_WIDTH, VIDEO_HEIGHT)
-    base = ImageEnhance.Contrast(base).enhance(1.24)
-    base = ImageEnhance.Color(base).enhance(1.28)
+    """Generate a crisp, full-contrast 1080x1920 custom thumbnail with ZERO white vignette or faded edges."""
+    # 1. V8: Crisp edge-to-edge full-bleed real F1 photo (no blurred/feathered band, no white vignette)
+    with Image.open(hero_photo_path) as raw:
+        src = ImageOps.exif_transpose(raw).convert("RGB")
+    base = ImageOps.fit(src, (VIDEO_WIDTH, VIDEO_HEIGHT), method=Image.Resampling.LANCZOS, centering=(0.5, 0.45))
+    base = ImageEnhance.Contrast(base).enhance(1.18)
+    base = ImageEnhance.Color(base).enhance(1.22)
     base = ImageEnhance.Sharpness(base).enhance(1.20)
 
     canvas = base.convert("RGBA")
@@ -1390,20 +1401,7 @@ def generate_high_click_thumbnail(
 
     ar, ag, ab = accent_rgb
 
-    # 2. Dramatic top/bottom cinema vignette so bold hook text explodes off the screen
-    for y in range(0, 660, 4):
-        alpha = int(195 * (1.0 - y / 660.0) ** 1.35)
-        draw.rectangle([0, y, VIDEO_WIDTH, y + 4], fill=(6, 8, 14, alpha))
-    for y in range(1180, VIDEO_HEIGHT, 4):
-        alpha = int(225 * ((y - 1180) / (VIDEO_HEIGHT - 1180)) ** 1.2)
-        draw.rectangle([0, y, VIDEO_WIDTH, y + 4], fill=(6, 8, 14, alpha))
-
-    # Vibrant edge racing glow bars
-    draw.rectangle([0, 0, VIDEO_WIDTH, 18], fill=(ar, ag, ab, 255))
-    draw.rectangle([0, VIDEO_HEIGHT - 18, VIDEO_WIDTH, VIDEO_HEIGHT], fill=(ar, ag, ab, 255))
-    draw.rectangle([0, 0, 14, VIDEO_HEIGHT], fill=(ar, ag, ab, 235))
-
-    # 3. Sleek F1 pill badge near top safe zone
+    # 2. Sleek F1 pill badge near top safe zone (no edge vignette, no border frame)
     f_badge = _load_font(fonts["bold"], 34)
     pill_text = f"F1  •  {category_label.upper()}"
     if len(pill_text) > 30:
@@ -1415,24 +1413,20 @@ def generate_high_click_thumbnail(
         [px0, 210, px0 + pw, 276],
         radius=18,
         fill=(ar, ag, ab, 245),
-        outline=(255, 255, 255, 230),
-        width=3,
     )
     draw.text((px0 + 28, 222), pill_text, font=f_badge, fill=(255, 255, 255, 255))
 
-    # 4. Massive high-contrast 3-4 word hook text with thick black outline + drop shadow
+    # 3. Massive high-contrast 3-4 word hook text with thick black outline + drop shadow
     words = [w for w in hook_text.strip().upper().split() if w][:4]
     if not words:
         words = ["INSANE", "F1", "STORY"]
 
-    # Split 3-4 words into 2 ultra-punchy stacked lines
     if len(words) <= 2:
         lines = [" ".join(words)]
     else:
         mid = len(words) // 2
         lines = [" ".join(words[:mid]), " ".join(words[mid:])]
 
-    # Auto-fit huge bold display font inside safe width
     max_text_w = VIDEO_WIDTH - 110
     font_size = 185
     f_hook = _load_font(fonts["display"], font_size)
@@ -1447,12 +1441,12 @@ def generate_high_click_thumbnail(
     total_text_h = len(lines) * line_gap
     start_y = 1235 - total_text_h // 2
 
-    # Soft dark glow ribbon behind hook text for guaranteed mobile legibility
+    # Compact dark backing ribbon behind hook text for razor-sharp mobile legibility (no edge vignette)
     draw.rounded_rectangle(
         [36, start_y - 36, VIDEO_WIDTH - 36, start_y + total_text_h + 46],
         radius=30,
-        fill=(8, 10, 16, 155),
-        outline=(ar, ag, ab, 220),
+        fill=(8, 10, 16, 175),
+        outline=(ar, ag, ab, 230),
         width=4,
     )
 
@@ -1461,17 +1455,14 @@ def generate_high_click_thumbnail(
         lw = lb[2] - lb[0]
         lx = (VIDEO_WIDTH - lw) // 2
         ly = start_y + li * line_gap
-        # Alternate crisp white and high-energy F1 gold/yellow for instant click appeal
         fill_color = (255, 255, 255, 255) if li == 0 else (255, 218, 45, 255)
-        # Hard shadow
         draw.text((lx + 8, ly + 10), ln, font=f_hook, fill=(0, 0, 0, 230), stroke_width=10, stroke_fill=(0, 0, 0, 230))
-        # Main outlined hook text
         draw.text((lx, ly), ln, font=f_hook, fill=fill_color, stroke_width=10, stroke_fill=(0, 0, 0, 255))
 
     final_img = Image.alpha_composite(canvas, overlay).convert("RGB")
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    final_img.save(output_path, format="JPEG", quality=92, optimize=True)
-    logger.info("Generated custom 1080x1920 thumbnail: %s (%d KB)", output_path.name, output_path.stat().st_size // 1024)
+    final_img.save(output_path, format="JPEG", quality=93, optimize=True)
+    logger.info("Generated crisp V8 1080x1920 thumbnail (no vignette): %s (%d KB)", output_path.name, output_path.stat().st_size // 1024)
     return output_path
 
 
