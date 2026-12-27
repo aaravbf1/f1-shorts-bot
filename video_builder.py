@@ -1029,31 +1029,63 @@ def _draw_active_subtitle(
     accent_rgb: tuple[int, int, int],
     subtitle_font: ImageFont.ImageFont,
 ) -> None:
-    """Draw crisp, high-contrast captions with highlighted active keyword inside Shorts safe zones."""
+    """Draw crisp, high-contrast captions strictly inside 90px horizontal safe margins (max 900px width)."""
+    # Ensure we always composite onto an exact 1080x1920 canvas
+    if frame_img.size != (VIDEO_WIDTH, VIDEO_HEIGHT):
+        frame_img = frame_img.resize((VIDEO_WIDTH, VIDEO_HEIGHT), Image.Resampling.LANCZOS)
+
     draw = ImageDraw.Draw(frame_img, "RGBA")
     words_upper = [w.word.upper() for w in chunk]
-    space_w = 22
 
-    lines: list[list[tuple[int, str, int, int]]] = [[]]
-    line_w = 0
-    for idx, word_str in enumerate(words_upper):
-        wb = draw.textbbox((0, 0), word_str, font=subtitle_font, stroke_width=6)
-        ww = wb[2] - wb[0]
-        wh = wb[3] - wb[1]
-        if lines[-1] and (line_w + space_w + ww) > (SAFE_WIDTH - 36):
-            lines.append([])
-            line_w = 0
-        lines[-1].append((idx, word_str, ww, wh))
-        line_w += (space_w if len(lines[-1]) > 1 else 0) + ww
+    # V11 Safe-Margin Lock: >= 90px margin on BOTH sides -> max caption box width = 900px (x=90..990)
+    caption_margin_x = 90
+    caption_max_w = VIDEO_WIDTH - (2 * caption_margin_x)  # 900px
+    inner_max_w = caption_max_w - 48  # 852px inside translucent pill
+    stroke_w = 5
+    space_w = 18
 
-    # Positioned cleanly in lower-center safe zone (y~1215), keeping center F1 photo wide open
-    line_h = 86
+    # Auto-shrink font size if any single word or wrapped chunk overflows inner_max_w
+    active_font = subtitle_font
+    base_size = getattr(subtitle_font, "size", 64)
+    font_path = getattr(subtitle_font, "path", None)
+
+    def _layout_words(fnt: ImageFont.ImageFont) -> tuple[list[list[tuple[int, str, int, int]]], int]:
+        out_lines: list[list[tuple[int, str, int, int]]] = [[]]
+        cur_w = 0
+        max_w_seen = 0
+        for idx, word_str in enumerate(words_upper):
+            wb = draw.textbbox((0, 0), word_str, font=fnt, stroke_width=stroke_w)
+            ww = wb[2] - wb[0]
+            wh = wb[3] - wb[1]
+            if out_lines[-1] and (cur_w + space_w + ww) > inner_max_w:
+                out_lines.append([])
+                cur_w = 0
+            out_lines[-1].append((idx, word_str, ww, wh))
+            cur_w += (space_w if len(out_lines[-1]) > 1 else 0) + ww
+            max_w_seen = max(max_w_seen, cur_w, ww)
+        return out_lines, max_w_seen
+
+    lines, widest = _layout_words(active_font)
+    if font_path and (widest > inner_max_w or len(lines) > 2):
+        for try_size in range(max(36, base_size - 4), 34, -4):
+            try:
+                cand_font = ImageFont.truetype(str(font_path), size=try_size)
+            except Exception:
+                break
+            cand_lines, cand_widest = _layout_words(cand_font)
+            active_font = cand_font
+            lines, widest = cand_lines, cand_widest
+            if widest <= inner_max_w and len(lines) <= 2:
+                break
+
+    # Positioned cleanly in lower-center safe zone (y~1225), clear of Shorts/Reels bottom UI
+    line_h = max(58, int(getattr(active_font, "size", 64) * 1.24))
     total_h = len(lines) * line_h
     start_y = 1225 - total_h // 2
 
-    # Compact translucent backing pill for razor-sharp readability over any photo
+    # Compact translucent backing pill strictly inside x=90..990 (900px max width)
     draw.rounded_rectangle(
-        [SAFE_LEFT + 8, start_y - 22, SAFE_RIGHT - 8, start_y + total_h + 22],
+        [caption_margin_x, start_y - 20, VIDEO_WIDTH - caption_margin_x, start_y + total_h + 20],
         radius=24,
         fill=(8, 10, 16, 178),
     )
@@ -1061,14 +1093,16 @@ def _draw_active_subtitle(
     ar, ag, ab = accent_rgb
     for li, line_items in enumerate(lines):
         total_line_w = sum(item[2] for item in line_items) + space_w * max(0, len(line_items) - 1)
-        x = SAFE_LEFT + (SAFE_WIDTH - total_line_w) // 2
+        x = max(caption_margin_x + 24, (VIDEO_WIDTH - total_line_w) // 2)
         y = start_y + li * line_h
         for idx, word_str, ww, wh in line_items:
             is_active = idx == active_word_idx
             if is_active:
-                wb_exact = draw.textbbox((x, y), word_str, font=subtitle_font, stroke_width=6)
+                wb_exact = draw.textbbox((x, y), word_str, font=active_font, stroke_width=stroke_w)
+                pill_x0 = max(caption_margin_x + 8, wb_exact[0] - 12)
+                pill_x1 = min(VIDEO_WIDTH - caption_margin_x - 8, wb_exact[2] + 12)
                 draw.rounded_rectangle(
-                    [wb_exact[0] - 14, wb_exact[1] - 10, wb_exact[2] + 14, wb_exact[3] + 10],
+                    [pill_x0, wb_exact[1] - 8, pill_x1, wb_exact[3] + 8],
                     radius=16,
                     fill=(ar, ag, ab, 248),
                 )
@@ -1079,9 +1113,9 @@ def _draw_active_subtitle(
             draw.text(
                 (x, y),
                 word_str,
-                font=subtitle_font,
+                font=active_font,
                 fill=text_fill,
-                stroke_width=6,
+                stroke_width=stroke_w,
                 stroke_fill=(0, 0, 0, 255),
             )
             x += ww + space_w
