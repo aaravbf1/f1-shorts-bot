@@ -554,7 +554,7 @@ def _search_ytdlp_fair_use_clips(
             "--dump-json",
             "--no-warnings",
             "--quiet",
-            f"ytsearch{limit}:{enforced_q} creative commons",
+            f"ytsearch{limit}:{enforced_q}",
         ]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20)
         if proc.returncode != 0 or not proc.stdout.strip():
