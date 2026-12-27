@@ -620,6 +620,8 @@ def _download_ytdlp_short_clip(
         "yt-dlp",
         "--no-warnings",
         "--quiet",
+        "--js-runtimes",
+        "node",
         "--remote-components",
         "ejs:github",
         "--retries",
