@@ -1,27 +1,6 @@
 {
   "images": [
     {
-      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/0/05/FIA_F1_Austria_2021_Post-Race_Scene.jpg/1920px-FIA_F1_Austria_2021_Post-Race_Scene.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
-      "sha1": "9b937b0994adf7b7",
-      "dhash": "0f0f0f3f3f0fe770",
-      "title": "File:FIA F1 Austria 2021 Post-Race Scene.jpg",
-      "used_at": "2026-12-24T05:23:23.419037+00:00"
-    },
-    {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/e/e5/Olivier_Robert_Vangog_du_Mas_Garnier_-_GCT_Grand_Prix_Hamburg_2021.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail_unscaled",
-      "sha1": "3e42a01bfeeee7f8",
-      "dhash": "c339376cf8e9095d",
-      "title": "File:Olivier Robert Vangog du Mas Garnier - GCT Grand Prix Hamburg 2021.jpg",
-      "used_at": "2026-12-24T05:23:23.419037+00:00"
-    },
-    {
-      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/fd/2022_British_Grand_Prix_%2852382658334%29.jpg/1920px-2022_British_Grand_Prix_%2852382658334%29.jpg?utm_source=en.wikipedia.org&utm_campaign=api&utm_content=thumbnail",
-      "sha1": "386c7f15222160e0",
-      "dhash": "7278181686c6d682",
-      "title": "Mercedes W13",
-      "used_at": "2026-12-24T05:23:23.419037+00:00"
-    },
-    {
       "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d3/Michael_Schumacher_Ferrari_2004.jpg/1920px-Michael_Schumacher_Ferrari_2004.jpg?utm_source=en.wikipedia.org&utm_campaign=api&utm_content=thumbnail",
       "sha1": "e8741a67a6fb5bd3",
       "dhash": "3648999ccc7c3e8f",
@@ -1049,6 +1028,27 @@
       "dhash": "061452c7860e3cf8",
       "title": "File:2008 Canadian GP lap 1 turn 2.jpg",
       "used_at": "2026-12-26T09:52:45.717017+00:00"
+    },
+    {
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/0/0a/Daniel_Ricciardo%2C_Mclaren_F1_Team%2C_British_GP%2C_Silverstone_2021_%2851350323865%29.jpg/1920px-Daniel_Ricciardo%2C_Mclaren_F1_Team%2C_British_GP%2C_Silverstone_2021_%2851350323865%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+      "sha1": "4d2b62aa12bfc99b",
+      "dhash": "ebe97b203976e4e6",
+      "title": "File:Daniel Ricciardo, Mclaren F1 Team, British GP, Silverstone 2021 (51350323865).jpg",
+      "used_at": "2026-12-27T06:30:05.348545+00:00"
+    },
+    {
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/6/66/Daniel_Ricciardo_Integralhelm_2021.png/1920px-Daniel_Ricciardo_Integralhelm_2021.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+      "sha1": "08fef2e8e720c76a",
+      "dhash": "1c0f77657b090303",
+      "title": "File:Daniel Ricciardo Integralhelm 2021.png",
+      "used_at": "2026-12-27T06:30:05.348545+00:00"
+    },
+    {
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/3/3b/FIA_F1_Austria_2021_Nr._3_Ricciardo_%28side%29.jpg/1920px-FIA_F1_Austria_2021_Nr._3_Ricciardo_%28side%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+      "sha1": "86b3be4a8554fa0b",
+      "dhash": "23072b0686d4921b",
+      "title": "File:FIA F1 Austria 2021 Nr. 3 Ricciardo (side).jpg",
+      "used_at": "2026-12-27T06:30:05.348545+00:00"
     }
   ]
 }
