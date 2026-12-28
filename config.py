@@ -131,7 +131,7 @@ MAX_HARD_DURATION_SEC = 58.8
 
 # Script guardrails (calibrated for +3% TTS rate + 0.25s pauses across 6-10 scenes -> ~44-54s)
 MIN_WORD_COUNT = 95
-MAX_WORD_COUNT = 128
+MAX_WORD_COUNT = 150
 MAX_TITLE_LENGTH = 59  # strictly under 60 chars, ending with #F1 #shorts
 
 BANNED_JARGON_TERMS = [
