@@ -1,20 +1,6 @@
 {
   "images": [
     {
-      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/d/d3/Michael_Schumacher_Ferrari_2004.jpg/1920px-Michael_Schumacher_Ferrari_2004.jpg?utm_source=en.wikipedia.org&utm_campaign=api&utm_content=thumbnail",
-      "sha1": "e8741a67a6fb5bd3",
-      "dhash": "3648999ccc7c3e8f",
-      "title": "Ferrari F2004",
-      "used_at": "2026-12-24T05:27:11.040896+00:00"
-    },
-    {
-      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/fd/F1_Ferrari_Chantilly_Arts_et_Elegance_Richard_Mille_2016.jpg/1920px-F1_Ferrari_Chantilly_Arts_et_Elegance_Richard_Mille_2016.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
-      "sha1": "3287fb36f78530d7",
-      "dhash": "8abdb05027b3b016",
-      "title": "File:F1 Ferrari Chantilly Arts et Elegance Richard Mille 2016.jpg",
-      "used_at": "2026-12-24T05:27:11.040896+00:00"
-    },
-    {
       "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/1/15/FIA_F1_Austria_2026_Nr._44_Hamilton_%281%29.jpg/1920px-FIA_F1_Austria_2026_Nr._44_Hamilton_%281%29.jpg?utm_source=en.wikipedia.org&utm_campaign=api&utm_content=thumbnail",
       "sha1": "eba7c551cfd673c3",
       "dhash": "1f0f36a6e6c6cf9f",
@@ -1049,6 +1035,20 @@
       "dhash": "23072b0686d4921b",
       "title": "File:FIA F1 Austria 2021 Nr. 3 Ricciardo (side).jpg",
       "used_at": "2026-12-27T06:30:05.348545+00:00"
+    },
+    {
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/e/e0/Ferrari_F1_-_Fernando_Alonso_%285178411980%29.jpg/1920px-Ferrari_F1_-_Fernando_Alonso_%285178411980%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+      "sha1": "e89e03279c6f2312",
+      "dhash": "1f07074f9d898f03",
+      "title": "File:Ferrari F1 - Fernando Alonso (5178411980).jpg",
+      "used_at": "2026-12-28T10:21:23.141770+00:00"
+    },
+    {
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/9/96/Ferrari_Bahrain_2010.jpg/1920px-Ferrari_Bahrain_2010.jpg?utm_source=en.wikipedia.org&utm_campaign=api&utm_content=thumbnail",
+      "sha1": "4011ec4c8dec982d",
+      "dhash": "931d3676bae031e4",
+      "title": "Ferrari F10",
+      "used_at": "2026-12-28T10:21:23.141770+00:00"
     }
   ]
 }
