@@ -18,6 +18,7 @@ import json
 import logging
 import math
 import os
+import re
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -103,8 +104,13 @@ def detect_ffmpeg_cfr_flags(ffmpeg_bin: str) -> list[str]:
 
 
 def _normalize_video_url(url: str) -> str:
-    """Strip query parameters and normalize casing/whitespace for strict deduplication."""
-    return str(url or "").split("?")[0].strip().lower()
+    """Normalize URL for deduplication while preserving YouTube's ?v=<video_id> parameter."""
+    raw = str(url or "").strip()
+    if "youtube.com/watch" in raw.lower():
+        m = re.search(r"[?&]v=([A-Za-z0-9_-]{6,})", raw)
+        if m:
+            return f"https://www.youtube.com/watch?v={m.group(1)}"
+    return raw.split("?")[0].strip().lower()
 
 
 class UsedVideosStore:
@@ -185,7 +191,7 @@ class UsedVideosStore:
             entries.append(
                 {
                     "id": vid,
-                    "url": raw_url.split("?")[0].strip(),
+                    "url": _normalize_video_url(raw_url),
                     "file_hash": fhash,
                     "source": source,
                     "title": title[:120],
