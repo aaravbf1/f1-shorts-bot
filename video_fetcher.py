@@ -580,11 +580,14 @@ def _search_ytdlp_fair_use_clips(
             if any(bc in channel for bc in banned_channels):
                 rejections.append({"source": "ytdlp", "title": title, "reason": f"broadcast channel '{channel}' excluded"})
                 continue
+            # Pass enforced_q as tags context so real F1 YouTube clips (e.g. "Verstappen 2016 Brazil Save")
+            # aren't rejected just for omitting literal "Formula 1" from the title, while still strictly
+            # enforcing MotoGP/NASCAR/road-car/merch/diagram blacklists, Hard Year Block, and Rival-Team Gate.
             ok, reason = evaluate_media_candidate(
                 title=title,
                 url=webpage_url,
                 description=channel,
-                tags="",
+                tags=enforced_q,
                 entities=entities,
                 media_type="video",
             )
@@ -1011,6 +1014,21 @@ def fetch_and_prepare_scene_videos(
             if len(broad_cands) >= (target_video_clips - len(chosen_by_scene)) + 4:
                 break
             for bq in broad_f1_queries:
+                if len(broad_cands) >= (target_video_clips - len(chosen_by_scene)) + 4:
+                    break
+                if page_offset == 0:
+                    yt_hits = _search_ytdlp_fair_use_clips(
+                        bq,
+                        broad_entities,
+                        used_urls,
+                        used_ids,
+                        broad_rejs,
+                        limit=6,
+                    )
+                    for h in yt_hits:
+                        if h["id"] not in seen_broad_ids:
+                            seen_broad_ids.add(h["id"])
+                            broad_cands.append(h)
                 if len(broad_cands) >= (target_video_clips - len(chosen_by_scene)) + 4:
                     break
                 hits = _search_wikimedia_videos(
