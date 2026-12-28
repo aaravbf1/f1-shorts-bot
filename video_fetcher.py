@@ -59,6 +59,7 @@ logger = logging.getLogger(__name__)
 COMMONS_API_URL = "https://commons.wikimedia.org/w/api.php"
 PEXELS_SEARCH_URL = "https://api.pexels.com/videos/search"
 PIXABAY_SEARCH_URL = "https://pixabay.com/api/videos/"
+DAILYMOTION_SEARCH_URL = "https://api.dailymotion.com/videos"
 USER_AGENT = "F1ShortsEngine/2.0 (https://github.com/aaravbf1/f1-shorts-bot)"
 
 YTDLP_CLIP_MAX_SEC = 4.0  # Strict 2-4s fair-use transformative clip cap
@@ -539,6 +540,73 @@ def _search_wikimedia_videos(
     return candidates
 
 
+def _search_dailymotion_f1_clips(
+    query: str,
+    entities: SegmentEntities,
+    skip_urls: set[str],
+    skip_ids: set[str],
+    rejections: list[dict[str, str]],
+    limit: int = 8,
+) -> list[dict[str, Any]]:
+    """Search Dailymotion public API for real F1 video clips (ZERO API key, ZERO cookies, never expires)."""
+    enforced_q = ensure_f1_query(query)
+    if not enforced_q:
+        return []
+    candidates: list[dict[str, Any]] = []
+    try:
+        resp = requests.get(
+            DAILYMOTION_SEARCH_URL,
+            headers={"User-Agent": USER_AGENT},
+            params={
+                "search": enforced_q,
+                "fields": "id,title,url,duration",
+                "limit": str(limit),
+                "longer_than": "0",
+                "shorter_than": "15",
+            },
+            timeout=(8, 15),
+        )
+        if resp.status_code != 200:
+            return []
+        for item in resp.json().get("list") or []:
+            vid_id = str(item.get("id") or "").strip()
+            title = str(item.get("title") or "").strip()
+            url = str(item.get("url") or f"https://www.dailymotion.com/video/{vid_id}").strip()
+            dur = float(item.get("duration") or 0)
+            if not vid_id or not title or dur < 4.0:
+                continue
+            pid = f"dailymotion:{vid_id}"
+            norm_u = _normalize_video_url(url)
+            if pid in skip_ids or norm_u in skip_urls:
+                rejections.append({"source": "dailymotion", "title": title, "reason": "already in used_videos.json"})
+                continue
+            ok, reason = evaluate_media_candidate(
+                title=title,
+                url=url,
+                description="",
+                tags=enforced_q,
+                entities=entities,
+                media_type="video",
+            )
+            if not ok:
+                rejections.append({"source": "dailymotion", "title": title, "reason": reason})
+                continue
+            candidates.append(
+                {
+                    "id": pid,
+                    "url": url,
+                    "source": "dailymotion",
+                    "title": title,
+                    "duration": YTDLP_CLIP_MAX_SEC,
+                    "ext": ".mp4",
+                    "match_reason": f"dailymotion_f1:{reason}",
+                }
+            )
+    except Exception as exc:
+        logger.debug("Dailymotion search unavailable for %r: %s", query, exc)
+    return candidates
+
+
 def _search_ytdlp_fair_use_clips(
     query: str,
     entities: SegmentEntities,
@@ -624,20 +692,17 @@ def _download_ytdlp_short_clip(
     """Download a strict 2-4 second muted fair-use excerpt via yt-dlp (uses YOUTUBE_COOKIES if configured)."""
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     dur = max(2.0, min(4.0, float(max_sec)))
-    cookies_args = _get_ytdlp_cookies_args()
+    is_youtube = "youtube.com" in url.lower() or "youtu.be" in url.lower()
+    extra_args = (["--js-runtimes", "node", "--remote-components", "ejs:github", *_get_ytdlp_cookies_args()] if is_youtube else [])
     cmd = [
         "yt-dlp",
         "--no-warnings",
         "--quiet",
-        "--js-runtimes",
-        "node",
-        "--remote-components",
-        "ejs:github",
         "--retries",
         "3",
         "--fragment-retries",
         "3",
-        *cookies_args,
+        *extra_args,
         "-f",
         "bv*[height<=1080]/b[height<=1080]/bv*/b",
         "--merge-output-format",
@@ -803,11 +868,18 @@ def search_strict_videos_for_segment(
                 seen_ids.add(vid)
                 accepted.append(it)
 
-    # V11: Prioritize yt-dlp (real topic-matched F1 moments) FIRST, then fall back to Pexels/Pixabay/Wikimedia
-    for q in queries[:3]:
-        _add(_search_ytdlp_fair_use_clips(q, entities, skip_urls, skip_ids, rejections, limit=5))
+    # V11 Permanent Cookie-Free Primary: Dailymotion F1 clips (never expires, zero bot checks on CI),
+    # followed by yt-dlp YouTube, Pexels, Pixabay, and Wikimedia Commons.
+    for q in queries[:4]:
+        _add(_search_dailymotion_f1_clips(q, entities, skip_urls, skip_ids, rejections, limit=10))
         if len(accepted) >= 6:
             break
+
+    if len(accepted) < 6:
+        for q in queries[:3]:
+            _add(_search_ytdlp_fair_use_clips(q, entities, skip_urls, skip_ids, rejections, limit=5))
+            if len(accepted) >= 6:
+                break
 
     if pexels_key and len(accepted) < 6:
         for q in queries[:3]:
@@ -1023,6 +1095,21 @@ def fetch_and_prepare_scene_videos(
                 if len(broad_cands) >= (target_video_clips - len(chosen_by_scene)) + 4:
                     break
                 if page_offset == 0:
+                    dm_hits = _search_dailymotion_f1_clips(
+                        bq,
+                        broad_entities,
+                        used_urls,
+                        used_ids,
+                        broad_rejs,
+                        limit=10,
+                    )
+                    for h in dm_hits:
+                        if h["id"] not in seen_broad_ids:
+                            seen_broad_ids.add(h["id"])
+                            broad_cands.append(h)
+                if len(broad_cands) >= (target_video_clips - len(chosen_by_scene)) + 4:
+                    break
+                if page_offset == 0:
                     yt_hits = _search_ytdlp_fair_use_clips(
                         bq,
                         broad_entities,
@@ -1102,7 +1189,7 @@ def fetch_and_prepare_scene_videos(
         url_hash = hashlib.sha1(cand["url"].encode("utf-8")).hexdigest()[:12]
         raw_path = VIDEOS_DIR / f"clip_{cand['source']}_{url_hash}{cand.get('ext', '.mp4')}"
         if not raw_path.exists() or raw_path.stat().st_size < 16_384:
-            if cand.get("source") == "ytdlp":
+            if cand.get("source") in {"ytdlp", "dailymotion"}:
                 dl = _download_ytdlp_short_clip(cand["url"], raw_path, max_sec=min(YTDLP_CLIP_MAX_SEC, target_dur))
             else:
                 dl = _download_video_clip(cand["url"], raw_path)
@@ -1163,16 +1250,17 @@ def fetch_and_prepare_scene_videos(
             store.max_entries,
         )
 
-    src_counts = {"ytdlp": 0, "pexels": 0, "pixabay": 0, "wikimedia": 0}
+    src_counts = {"dailymotion": 0, "ytdlp": 0, "pexels": 0, "pixabay": 0, "wikimedia": 0}
     for item in prepared.values():
         s = str(item.get("source") or "wikimedia").lower()
         src_counts[s] = src_counts.get(s, 0) + 1
     logger.info(
         "Tier 1 Strict Video Gate finished in %.1fs: %d/%d segment(s) passed video gate "
-        "[sources: yt-dlp=%d, pexels=%d, pixabay=%d, wikimedia=%d] (%d routed to Tier 2 exact-topic photo).",
+        "[sources: dailymotion=%d, yt-dlp=%d, pexels=%d, pixabay=%d, wikimedia=%d] (%d routed to Tier 2 exact-topic photo).",
         time.monotonic() - t0,
         len(prepared),
         len(scenes),
+        src_counts["dailymotion"],
         src_counts["ytdlp"],
         src_counts["pexels"],
         src_counts["pixabay"],
