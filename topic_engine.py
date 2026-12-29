@@ -452,17 +452,17 @@ async def _discover_topic_for_category(
     era_mode = _determine_era_mode(history_store, reserved_topics)
     if era_mode == "modern":
         era_directive = (
-            f"ERA REQUIREMENT (V11 80/20 RULE — MODERN ERA MANDATORY): "
+            f"ERA REQUIREMENT (90/10 RULE — MODERN ERA MANDATORY): "
             f"This Short MUST be from {MODERN_ERA_CUTOFF_YEAR} to the present ({MODERN_ERA_CUTOFF_YEAR}-2026) — "
-            "including the 2010s V8/hybrid eras, Vettel, Hamilton, Rosberg, Verstappen, Leclerc, Norris, Piastri, "
-            "modern rules/loopholes, car tech, and current-season storylines. "
+            "including the late-2000s/2010s V8 & hybrid eras, Hamilton, Vettel, Raikkonen, Alonso, Rosberg, Verstappen, "
+            "Leclerc, Norris, Piastri, modern rules/loopholes, car tech, and current-season storylines. "
             f"STRICTLY FORBIDDEN: Do NOT pick any driver, race, or story from before {MODERN_ERA_CUTOFF_YEAR}."
         )
     else:
         era_directive = (
-            f"ERA REQUIREMENT (V11 80/20 RULE — 1-IN-5 CLASSIC/HISTORIC SLOT): "
-            f"This is the 1-in-5 Classic/Historic slot — pick an iconic Formula 1 story from BEFORE {MODERN_ERA_CUTOFF_YEAR} "
-            "(1950s–2009, e.g. Senna, Prost, Lauda, Hunt, Piquet, Mansell, Schumacher, 1970s–2000s history)."
+            f"ERA REQUIREMENT (90/10 RULE — 1-IN-10 CLASSIC/HISTORIC SLOT): "
+            f"This is the 1-in-10 Classic/Historic slot — pick an iconic Formula 1 story from BEFORE {MODERN_ERA_CUTOFF_YEAR} "
+            "(1950s–2006, e.g. Senna, Prost, Lauda, Hunt, Piquet, Mansell, Schumacher, 1970s–early-2000s history)."
         )
 
     rejection_notes: list[str] = []

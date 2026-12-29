@@ -103,10 +103,10 @@ if YOUTUBE_PRIVACY_STATUS not in {"private", "unlisted", "public"}:
 
 SHORTS_PER_RUN = max(1, int(os.getenv("SHORTS_PER_RUN", "2")))
 
-# V11 80/20 Era Split: 4 out of every 5 uploads MUST be Modern (2010-present);
-# strictly at most 1 out of 5 (20%) may be Classic/Historic (pre-2010).
-MODERN_ERA_CUTOFF_YEAR = 2010
-HISTORIC_COOLDOWN_UPLOADS = 4
+# V11 90/10 Era Split: 9 out of every 10 uploads MUST be Modern (2007-present);
+# strictly at most 1 out of 10 (10%) may be Classic/Historic (pre-2007).
+MODERN_ERA_CUTOFF_YEAR = 2007
+HISTORIC_COOLDOWN_UPLOADS = 9
 
 # Video geometry & YouTube Shorts UI Safe Zones (strict 9:16)
 VIDEO_WIDTH = 1080
