@@ -1364,6 +1364,7 @@ def build_short_video(
     pitch: str = TTS_PITCH,
     thumbnail_path: Path | None = None,
     persist_used_images: bool = True,
+    min_video_ratio: float = 0.50,
 ) -> dict[str, Any]:
     """Render a complete 9:16 1080x1920 30fps H.264 YouTube Short (< 60s) + custom high-click thumbnail."""
     from moviepy import AudioFileClip, VideoClip
@@ -1418,6 +1419,7 @@ def build_short_video(
             work_dir=work_dir,
             ffmpeg_bin=ffmpeg_bin,
             persist_used=persist_used_images,
+            min_video_ratio=min_video_ratio,
         )
 
         # 3. Tier 2: Fetch hero thumbnail photo + real topic-matched F1 photos ONLY for scenes without a Tier 1 clip

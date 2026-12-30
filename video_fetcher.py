@@ -63,7 +63,7 @@ DAILYMOTION_SEARCH_URL = "https://api.dailymotion.com/videos"
 USER_AGENT = "F1ShortsEngine/2.0 (https://github.com/aaravbf1/f1-shorts-bot)"
 
 YTDLP_CLIP_MAX_SEC = 4.0  # Strict 2-4s fair-use transformative clip cap
-MIN_REQUIRED_VIDEO_RATIO = 0.50  # Hard fail-safe: never upload a <50% video slideshow
+MIN_REQUIRED_VIDEO_RATIO = 0.50  # Primary gate: >=50% real video (last-resort attempt 3 allows >=35% / 3/8)
 BROWSER_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -911,6 +911,7 @@ def fetch_and_prepare_scene_videos(
     used_videos_store: UsedVideosStore | None = None,
     persist_used: bool = True,
     diagnostics_out: dict[int, dict[str, Any]] | None = None,
+    min_video_ratio: float = MIN_REQUIRED_VIDEO_RATIO,
 ) -> dict[int, dict[str, Any]]:
     """Fetch, strictly verify, download, and normalize Tier 1 moving clips to zero-shake 9:16 30fps.
 
@@ -1267,12 +1268,12 @@ def fetch_and_prepare_scene_videos(
         src_counts["wikimedia"],
         max(0, len(scenes) - len(prepared)),
     )
-    # V11 Hard Fail-Safe: NEVER allow a <50% video slideshow to render/upload in live runs!
-    min_required = max(1, math.ceil(len(scenes) * MIN_REQUIRED_VIDEO_RATIO))
+    # V11.1 Hard Fail-Safe: primary attempts require >=50%, last-resort attempt 3 allows >=35% (3/8)
+    min_required = max(1, math.ceil(len(scenes) * min_video_ratio))
     if scenes and len(prepared) < min_required:
         raise InsufficientVideoCoverageError(
             f"Hard fail-safe triggered: only {len(prepared)}/{len(scenes)} segment(s) had real F1 video "
-            f"(minimum required: {min_required}/{len(scenes)} = {int(MIN_REQUIRED_VIDEO_RATIO * 100)}%). "
+            f"(minimum required: {min_required}/{len(scenes)} = {int(min_video_ratio * 100)}%). "
             "Aborting slideshow render/upload."
         )
     return prepared

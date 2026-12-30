@@ -220,25 +220,50 @@ def run_pipeline(args: argparse.Namespace) -> int:
         thumb_path = OUTPUT_DIR / f"{base_name}_thumbnail.jpg"
         meta_path = OUTPUT_DIR / f"{base_name}.json"
 
-        try:
-            render_info = build_short_video(
-                script_data=script_data,
-                output_mp4=video_path,
-                voice=args.voice,
-                rate=TTS_RATE,
-                pitch=TTS_PITCH,
-                thumbnail_path=thumb_path,
-                persist_used_images=not args.dry_run,
-            )
-        except InsufficientVideoCoverageError as exc:
-            logger.error("V11 Hard Fail-Safe aborted Short %d ('%s'): %s", idx, script_data["title"], exc)
-            results.append(
-                {
-                    "status": "aborted_slideshow",
-                    "title": script_data["title"],
-                    "reason": str(exc),
-                }
-            )
+        render_info = None
+        for video_attempt in range(1, 4):
+            # Attempts 1 & 2 strictly require >=50% real video; attempt 3 (last resort only) allows >=35% (3/8)
+            req_ratio = 0.50 if video_attempt < 3 else 0.35
+            try:
+                render_info = build_short_video(
+                    script_data=script_data,
+                    output_mp4=video_path,
+                    voice=args.voice,
+                    rate=TTS_RATE,
+                    pitch=TTS_PITCH,
+                    thumbnail_path=thumb_path,
+                    persist_used_images=not args.dry_run,
+                    min_video_ratio=req_ratio,
+                )
+                break
+            except InsufficientVideoCoverageError as exc:
+                logger.warning(
+                    "V11.1 Fail-Safe triggered on Short %d ('%s', attempt %d/3): %s",
+                    idx,
+                    script_data["title"],
+                    video_attempt,
+                    exc,
+                )
+                if video_attempt >= 3:
+                    logger.error("V11.1 Fail-Safe aborted Short %d after 3 topic attempts.", idx)
+                    results.append(
+                        {
+                            "status": "aborted_slideshow",
+                            "title": script_data["title"],
+                            "reason": str(exc),
+                        }
+                    )
+                    break
+                logger.info("Generating a brand-new replacement topic for Short %d...", idx)
+                replacement_topic = generate_unique_topics(history_store=history_store, count=1)[0]
+                script_data = write_validated_script(replacement_topic)
+                slug = script_data["topic_slug"]
+                base_name = f"{run_stamp}_{idx}_{slug[:42]}"
+                video_path = OUTPUT_DIR / f"{base_name}.mp4"
+                thumb_path = OUTPUT_DIR / f"{base_name}_thumbnail.jpg"
+                meta_path = OUTPUT_DIR / f"{base_name}.json"
+
+        if render_info is None:
             continue
 
         full_metadata = {
