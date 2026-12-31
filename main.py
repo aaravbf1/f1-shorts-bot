@@ -127,6 +127,35 @@ def run_pipeline(args: argparse.Namespace) -> int:
         logger.info("Authenticating YouTube Data API v3 and verifying target channel...")
         youtube = authenticate_youtube()
         verify_connected_channel(youtube)
+        # V12 Weekly Auto-Learning Topic Tuner: refresh top-performing titles from last 25 uploads (every 7 days)
+        try:
+            import time as _t
+            tuner_path = history_store.path.parent / "analytics_insights.json"
+            needs_refresh = (not tuner_path.exists()) or ((_t.time() - tuner_path.stat().st_mtime) > 7 * 86400)
+            if needs_refresh:
+                recent_entries = [e for e in history_store.get_all()[-25:] if e.get("video_id")]
+                vids = [str(e["video_id"]) for e in recent_entries]
+                if vids:
+                    resp = youtube.videos().list(part="snippet,statistics", id=",".join(vids)).execute()
+                    scored = []
+                    for item in resp.get("items", []):
+                        st = item.get("statistics", {})
+                        views = int(st.get("viewCount", 0) or 0)
+                        likes = int(st.get("likeCount", 0) or 0)
+                        comments = int(st.get("commentCount", 0) or 0)
+                        score = views + (15 * likes) + (40 * comments)
+                        title_str = str(item.get("snippet", {}).get("title", "")).strip()
+                        if title_str:
+                            scored.append((score, views, title_str))
+                    scored.sort(key=lambda x: x[0], reverse=True)
+                    tuner_payload = {
+                        "updated_at": datetime.now().isoformat(),
+                        "top_titles": [f"{t} ({v} views)" for _, v, t in scored[:5]],
+                    }
+                    tuner_path.write_text(json.dumps(tuner_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+                    logger.info("V12 Auto-Learning Topic Tuner refreshed (%d top titles).", len(tuner_payload["top_titles"]))
+        except Exception as _exc:
+            logger.debug("V12 Auto-Learning Topic Tuner skipped (non-fatal): %s", _exc)
     else:
         logger.info("Running in --dry-run mode (YouTube upload skipped; history.json untouched).")
 
