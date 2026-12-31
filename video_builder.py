@@ -720,6 +720,15 @@ def _mix_master_audio(
     mix_labels = ["[vo]", "[bgm]"]
     input_idx = 2
 
+    # V12: Crisp 0.05s opening thumb-stopper sound hit to lock viewer attention on frame 1
+    inputs.extend(["-i", str(pop_path)])
+    filter_parts.append(
+        f"[{input_idx}:a]aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo,"
+        f"volume=-14dB,adelay=50|50[sfx_hook]"
+    )
+    mix_labels.append("[sfx_hook]")
+    input_idx += 1
+
     # Crisp pop SFX on every beat with a mid-video callout badge; soft whoosh on other transitions
     for beat in timed_beats[1:]:
         has_badge = bool(beat.callout_badge or beat.stat_value or beat.card_type in {"big_stat", "driver_vs_driver"})
@@ -1506,6 +1515,54 @@ def build_short_video(
             merged = Image.alpha_composite(cinema_scrim, ov)
             beat_static_pairs.append((merged.convert("RGB"), merged.getchannel("A")))
 
+        # V12 Pre-rendered 0-2.2s Thumb-Stopper Hook Banner (strictly inside 90px safe margins / 900px max width)
+        hook_overlay_rgba = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (0, 0, 0, 0))
+        hdraw = ImageDraw.Draw(hook_overlay_rgba, "RGBA")
+        hook_clean = re.sub(r"#\w+", "", thumb_hook).strip().upper()[:38]
+        hook_font_size = 66
+        hook_font = _load_font(fonts["display"], hook_font_size)
+        while hook_font_size > 38:
+            hb = hdraw.textbbox((0, 0), hook_clean, font=hook_font, stroke_width=5)
+            if (hb[2] - hb[0]) <= 840:
+                break
+            hook_font_size -= 4
+            hook_font = _load_font(fonts["display"], hook_font_size)
+        hb = hdraw.textbbox((0, 0), hook_clean, font=hook_font, stroke_width=5)
+        hw, hh = hb[2] - hb[0], hb[3] - hb[1]
+        hx = max(90, (VIDEO_WIDTH - hw) // 2)
+        hy = 490
+        ar_h, ag_h, ab_h = accent_rgb
+        hdraw.rounded_rectangle(
+            [max(90, hx - 26), hy - 18, min(VIDEO_WIDTH - 90, hx + hw + 26), hy + hh + 20],
+            radius=20,
+            fill=(ar_h, ag_h, ab_h, 238),
+            outline=(255, 255, 255, 240),
+            width=4,
+        )
+        hdraw.text((hx, hy), hook_clean, font=hook_font, fill=(255, 255, 255, 255), stroke_width=5, stroke_fill=(0, 0, 0, 255))
+        hook_pair = (hook_overlay_rgba.convert("RGB"), hook_overlay_rgba.getchannel("A"))
+
+        # V12 Pre-rendered Mid-Video "+ FOLLOW FOR DAILY F1" Micro-CTA Pill (shown for 1.8s at ~68% mark)
+        cta_overlay_rgba = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (0, 0, 0, 0))
+        cdraw = ImageDraw.Draw(cta_overlay_rgba, "RGBA")
+        cta_txt = "+ FOLLOW FOR DAILY F1"
+        cta_font = _load_font(fonts["bold"], 30)
+        cb = cdraw.textbbox((0, 0), cta_txt, font=cta_font)
+        cw, ch = cb[2] - cb[0], cb[3] - cb[1]
+        cx = (VIDEO_WIDTH - cw) // 2
+        cy = 1430
+        cdraw.rounded_rectangle(
+            [cx - 28, cy - 14, cx + cw + 28, cy + ch + 16],
+            radius=22,
+            fill=(10, 12, 18, 222),
+            outline=(ar_h, ag_h, ab_h, 245),
+            width=3,
+        )
+        cdraw.text((cx, cy), cta_txt, font=cta_font, fill=(255, 255, 255, 255))
+        cta_pair = (cta_overlay_rgba.convert("RGB"), cta_overlay_rgba.getchannel("A"))
+        cta_start = total_duration * 0.68
+        cta_end = min(total_duration - 0.5, cta_start + 1.8)
+
         subtitle_chunks = _build_subtitle_chunks(all_words, chunk_size=3)
         subtitle_font = _load_font(fonts["bold"], 64)
 
@@ -1543,6 +1600,14 @@ def build_short_video(
                     break
 
             frame = _render_scene_frame(active_shot, t)
+
+            # V12: 0.15s..2.20s Thumb-Stopper Hook Banner
+            if THUMBNAIL_FLASH_SEC <= t <= 2.20:
+                frame.paste(hook_pair[0], (0, 0), hook_pair[1])
+
+            # V12: 1.8s Mid-Video "+ FOLLOW FOR DAILY F1" Micro-CTA Pill at ~68% mark
+            if cta_start <= t <= cta_end:
+                frame.paste(cta_pair[0], (0, 0), cta_pair[1])
 
             # Align active scene HUD cut identically with shot boundary (exact start of next scene!)
             active_beat_idx = len(timed_beats) - 1

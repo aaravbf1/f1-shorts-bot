@@ -483,6 +483,22 @@ async def _discover_topic_for_category(
             else ""
         )
 
+        # V12 Auto-Learning Topic Tuner: inject light audience-proven boost from recent top performers
+        tuner_block = ""
+        try:
+            tuner_path = history_store.path.parent / "analytics_insights.json"
+            if tuner_path.exists():
+                tdata = json.loads(tuner_path.read_text(encoding="utf-8"))
+                top_titles = tdata.get("top_titles") or []
+                if top_titles:
+                    tuner_block = (
+                        "\nAUDIENCE-PROVEN HIGH-RETENTION PATTERNS (V12 AUTO-TUNER — LIGHT +15% BIAS, DO NOT REPEAT):\n"
+                        + "\n".join(f"- {t}" for t in top_titles[:5])
+                        + "\n"
+                    )
+        except Exception:
+            tuner_block = ""
+
         prompt = (
             f"Select ONE completely brand-new, non-repeating Formula 1 YouTube Short topic.\n\n"
             f"RANDOMIZATION SEED: #{run_seed} (attempt {attempt})\n"
@@ -490,6 +506,7 @@ async def _discover_topic_for_category(
             f"CATEGORY FOCUS: {category['description']}\n"
             f"CREATIVE ANGLE LENS FOR VARIETY: {angle_lens}\n"
             f"{era_directive}\n"
+            f"{tuner_block}"
             f"{live_news_block}\n"
             f"PERMANENT UPLOAD HISTORY — STRICT EXCLUSION LIST (BAN ALL LISTED TOPICS, DRIVER-INCIDENTS & SIMILAR ANGLES):\n"
             f"{history_ledger}\n\n"

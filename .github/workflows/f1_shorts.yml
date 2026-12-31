@@ -74,11 +74,12 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if [ -z "$(git status --porcelain history.json used_images.json used_videos.json)" ]; then
-            echo "No changes to history.json, used_images.json, or used_videos.json to commit."
+          if [ -z "$(git status --porcelain history.json used_images.json used_videos.json analytics_insights.json)" ]; then
+            echo "No changes to history.json, used_images.json, used_videos.json, or analytics_insights.json to commit."
           else
             git pull --rebase --autostash origin main
             git add history.json used_images.json used_videos.json
+            [ -f analytics_insights.json ] && git add analytics_insights.json || true
             if git diff --cached --quiet; then
               echo "No staged changes after rebase."
             else
