@@ -1,85 +1,6 @@
 {
   "videos": [
     {
-      "id": "wikimedia:File:Formula 07 5th round, Class A race at the Autódromo Gálvez.webm",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/transcoded/3/35/Formula_07_5th_round%2C_Class_A_race_at_the_Aut%C3%B3dromo_G%C3%A1lvez.webm/Formula_07_5th_round%2C_Class_A_race_at_the_Aut%C3%B3dromo_G%C3%A1lvez.webm.480p.vp9.webm",
-      "source": "wikimedia",
-      "title": "File:Formula 07 5th round, Class A race at the Autódromo Gálvez.webm",
-      "used_at": "2026-12-20T08:16:55.115504+00:00"
-    },
-    {
-      "id": "wikimedia:File:Red Bull Racing Pit Stop Practice.webm",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/transcoded/b/ba/Red_Bull_Racing_Pit_Stop_Practice.webm/Red_Bull_Racing_Pit_Stop_Practice.webm.480p.vp9.webm",
-      "source": "wikimedia",
-      "title": "File:Red Bull Racing Pit Stop Practice.webm",
-      "used_at": "2026-12-20T08:16:55.115504+00:00"
-    },
-    {
-      "id": "wikimedia:File:2021 Russian Grand Prix - start for warm-up.webm",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/1/1e/2021_Russian_Grand_Prix_-_start_for_warm-up.webm?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "source": "wikimedia",
-      "title": "File:2021 Russian Grand Prix - start for warm-up.webm",
-      "used_at": "2026-12-20T08:16:55.115504+00:00"
-    },
-    {
-      "id": "wikimedia:File:Formula 07 5th round, Class A race at the Autódromo Gálvez (2).webm",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/transcoded/3/37/Formula_07_5th_round%2C_Class_A_race_at_the_Aut%C3%B3dromo_G%C3%A1lvez_%282%29.webm/Formula_07_5th_round%2C_Class_A_race_at_the_Aut%C3%B3dromo_G%C3%A1lvez_%282%29.webm.480p.vp9.webm",
-      "source": "wikimedia",
-      "title": "File:Formula 07 5th round, Class A race at the Autódromo Gálvez (2).webm",
-      "used_at": "2026-12-20T08:20:47.964770+00:00"
-    },
-    {
-      "id": "wikimedia:File:Formula 07 5th round, Class B cars at the Autódromo Gálvez (1).webm",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/transcoded/6/63/Formula_07_5th_round%2C_Class_B_cars_at_the_Aut%C3%B3dromo_G%C3%A1lvez_%281%29.webm/Formula_07_5th_round%2C_Class_B_cars_at_the_Aut%C3%B3dromo_G%C3%A1lvez_%281%29.webm.480p.vp9.webm",
-      "source": "wikimedia",
-      "title": "File:Formula 07 5th round, Class B cars at the Autódromo Gálvez (1).webm",
-      "used_at": "2026-12-20T08:20:47.964770+00:00"
-    },
-    {
-      "id": "wikimedia:File:Formula 1 Turkish GP 2021.ogg",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/transcoded/0/0e/Formula_1_Turkish_GP_2021.ogg/Formula_1_Turkish_GP_2021.ogg.480p.vp9.webm",
-      "source": "wikimedia",
-      "title": "File:Formula 1 Turkish GP 2021.ogg",
-      "used_at": "2026-12-20T08:20:47.964770+00:00"
-    },
-    {
-      "id": "wikimedia:File:Formula 07 5th round, Class B cars at the Autódromo Gálvez (2).webm",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/transcoded/8/8f/Formula_07_5th_round%2C_Class_B_cars_at_the_Aut%C3%B3dromo_G%C3%A1lvez_%282%29.webm/Formula_07_5th_round%2C_Class_B_cars_at_the_Aut%C3%B3dromo_G%C3%A1lvez_%282%29.webm.480p.vp9.webm",
-      "source": "wikimedia",
-      "title": "File:Formula 07 5th round, Class B cars at the Autódromo Gálvez (2).webm",
-      "used_at": "2026-12-20T08:20:47.964770+00:00"
-    },
-    {
-      "id": "wikimedia:File:Alonsos car tested in garage.ogv",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/transcoded/e/e9/Alonsos_car_tested_in_garage.ogv/Alonsos_car_tested_in_garage.ogv.480p.vp9.webm",
-      "source": "wikimedia",
-      "title": "File:Alonsos car tested in garage.ogv",
-      "used_at": "2026-12-26T08:33:09.534443+00:00"
-    },
-    {
-      "id": "wikimedia:File:Piquet prepares for practice.ogv",
-      "url": "https://upload.wikimedia.org/wikipedia/commons/transcoded/5/54/Piquet_prepares_for_practice.ogv/Piquet_prepares_for_practice.ogv.480p.vp9.webm",
-      "source": "wikimedia",
-      "title": "File:Piquet prepares for practice.ogv",
-      "used_at": "2026-12-26T08:33:09.534443+00:00"
-    },
-    {
-      "id": "ytdlp:dARIIQklg64",
-      "url": "https://www.youtube.com/watch?v=dARIIQklg64",
-      "file_hash": "",
-      "source": "ytdlp",
-      "title": "Max Verstappen Reacts F1 Italian Grand Prix At Monza",
-      "used_at": "2026-12-27T06:29:55.693455+00:00"
-    },
-    {
-      "id": "dailymotion:xhnss5",
-      "url": "https://www.dailymotion.com/video/xhnss5",
-      "file_hash": "",
-      "source": "dailymotion",
-      "title": "F1 - La Red Bull e le sfide del 2010",
-      "used_at": "2026-12-28T10:20:53.548810+00:00"
-    },
-    {
       "id": "dailymotion:x4c00yj",
       "url": "https://www.dailymotion.com/video/x4c00yj",
       "file_hash": "",
@@ -1190,6 +1111,94 @@
       "source": "dailymotion",
       "title": "Grand Prix Monaco 2008 - Essais",
       "used_at": "2027-01-01T05:25:20.951165+00:00"
+    },
+    {
+      "id": "dailymotion:x8istd1",
+      "url": "https://www.dailymotion.com/video/x8istd1",
+      "file_hash": "",
+      "source": "dailymotion",
+      "title": "Bahrain Grand Prix Preview",
+      "used_at": "2027-01-01T13:54:22.212979+00:00"
+    },
+    {
+      "id": "dailymotion:x8isttw",
+      "url": "https://www.dailymotion.com/video/x8isttw",
+      "file_hash": "",
+      "source": "dailymotion",
+      "title": "Bahrain Grand Prix Preview",
+      "used_at": "2027-01-01T13:54:22.212979+00:00"
+    },
+    {
+      "id": "dailymotion:x7sm1zl",
+      "url": "https://www.dailymotion.com/video/x7sm1zl",
+      "file_hash": "",
+      "source": "dailymotion",
+      "title": "Grand Prix d'Australie - Charles Leclerc : 2020, l'année de la confirmation ?",
+      "used_at": "2027-01-01T13:54:22.212979+00:00"
+    },
+    {
+      "id": "dailymotion:x85hkqz",
+      "url": "https://www.dailymotion.com/video/x85hkqz",
+      "file_hash": "",
+      "source": "dailymotion",
+      "title": "Pérez-Grand Prix",
+      "used_at": "2027-01-01T13:54:22.212979+00:00"
+    },
+    {
+      "id": "dailymotion:x8istd9",
+      "url": "https://www.dailymotion.com/video/x8istd9",
+      "file_hash": "",
+      "source": "dailymotion",
+      "title": "Bahrain Grand Prix Preview",
+      "used_at": "2027-01-01T13:54:22.212979+00:00"
+    },
+    {
+      "id": "dailymotion:x8istdk",
+      "url": "https://www.dailymotion.com/video/x8istdk",
+      "file_hash": "",
+      "source": "dailymotion",
+      "title": "Bahrain Grand Prix Preview",
+      "used_at": "2027-01-01T13:54:22.212979+00:00"
+    },
+    {
+      "id": "dailymotion:x2reph9",
+      "url": "https://www.dailymotion.com/video/x2reph9",
+      "file_hash": "",
+      "source": "dailymotion",
+      "title": "Rosberg wins Monaco Grand Prix",
+      "used_at": "2027-01-01T14:07:07.690922+00:00"
+    },
+    {
+      "id": "dailymotion:x7g69j0",
+      "url": "https://www.dailymotion.com/video/x7g69j0",
+      "file_hash": "",
+      "source": "dailymotion",
+      "title": "Nico Rosberg wins Monaco Grand Prix",
+      "used_at": "2027-01-01T14:07:07.690922+00:00"
+    },
+    {
+      "id": "dailymotion:x6acikk",
+      "url": "https://www.dailymotion.com/video/x6acikk",
+      "file_hash": "",
+      "source": "dailymotion",
+      "title": "Lewis Hamilton previews US Grand Prix",
+      "used_at": "2027-01-01T14:07:07.690922+00:00"
+    },
+    {
+      "id": "dailymotion:x2pvu3i",
+      "url": "https://www.dailymotion.com/video/x2pvu3i",
+      "file_hash": "",
+      "source": "dailymotion",
+      "title": "Nico Rosberg wins Spanish Grand Prix",
+      "used_at": "2027-01-01T14:07:07.690922+00:00"
+    },
+    {
+      "id": "dailymotion:x6ui6w0",
+      "url": "https://www.dailymotion.com/video/x6ui6w0",
+      "file_hash": "",
+      "source": "dailymotion",
+      "title": "Russian Grand Prix: Lewis Hamilton wins",
+      "used_at": "2027-01-01T14:07:07.690922+00:00"
     }
   ]
 }
