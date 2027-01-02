@@ -1,34 +1,6 @@
 {
   "images": [
     {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/4/43/Kimi_Raikkonen_2008_Germany.jpg?utm_source=en.wikipedia.org&utm_campaign=api&utm_content=thumbnail_unscaled",
-      "sha1": "aa67b73fa72d6bda",
-      "dhash": "161018bcd4ecec98",
-      "title": "Ferrari F2008",
-      "used_at": "2026-12-26T05:33:20.216798+00:00"
-    },
-    {
-      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/7/73/Lewis_Hamilton_%283016648152%29.jpg/1920px-Lewis_Hamilton_%283016648152%29.jpg?utm_source=en.wikipedia.org&utm_campaign=api&utm_content=thumbnail",
-      "sha1": "53710194b54a993c",
-      "dhash": "1f33903731656c0f",
-      "title": "2008 Formula One World Championship",
-      "used_at": "2026-12-26T05:33:20.216798+00:00"
-    },
-    {
-      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/2/24/Fernando_Alonso_%286195537247%29.jpg/1920px-Fernando_Alonso_%286195537247%29.jpg?utm_source=en.wikipedia.org&utm_campaign=api&utm_content=thumbnail",
-      "sha1": "dcad29d4705a632c",
-      "dhash": "0f0927b2b2e10c40",
-      "title": "Ferrari 150º Italia",
-      "used_at": "2026-12-26T05:33:20.216798+00:00"
-    },
-    {
-      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/1/1c/Ferrari_F_430_F1_2008_-_Flickr_-_RL_GNZLZ.jpg/1920px-Ferrari_F_430_F1_2008_-_Flickr_-_RL_GNZLZ.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
-      "sha1": "0c4c194c9995817c",
-      "dhash": "663e7cfc98a0c0c0",
-      "title": "File:Ferrari F 430 F1 2008 - Flickr - RL GNZLZ.jpg",
-      "used_at": "2026-12-26T05:33:20.216798+00:00"
-    },
-    {
       "url": "https://upload.wikimedia.org/wikipedia/commons/a/a2/Lewis_Hamilton_2008_China.jpg?utm_source=en.wikipedia.org&utm_campaign=api&utm_content=thumbnail_unscaled",
       "sha1": "a3d55db1d6cc5ff1",
       "dhash": "40644dcfcefef13f",
@@ -1049,6 +1021,34 @@
       "dhash": "0f072349751f071f",
       "title": "File:2021 British Grand Prix (51349522738).jpg",
       "used_at": "2027-01-02T05:34:49.587682+00:00"
+    },
+    {
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/f/f1/Fernando_Alonso_%28ESP%29_Ferrari_F150.Formula_One_Testing%2C_Day_1%2C_Valencia%2C_Spain%2C_Tuesday_1_February_2011.jpg/1920px-Fernando_Alonso_%28ESP%29_Ferrari_F150.Formula_One_Testing%2C_Day_1%2C_Valencia%2C_Spain%2C_Tuesday_1_February_2011.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+      "sha1": "29eaa72762dc02f4",
+      "dhash": "23636fec4d66e634",
+      "title": "File:Fernando Alonso (ESP) Ferrari F150.Formula One Testing, Day 1, Valencia, Spain, Tuesday 1 February 2011.jpg",
+      "used_at": "2027-01-02T13:53:14.094290+00:00"
+    },
+    {
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/0/0e/Fernando_Alonso_2012_Malaysia_FP2.jpg/1920px-Fernando_Alonso_2012_Malaysia_FP2.jpg?utm_source=en.wikipedia.org&utm_campaign=api&utm_content=thumbnail",
+      "sha1": "3000af009e59bf25",
+      "dhash": "610c3ebef4c0c387",
+      "title": "Ferrari F2012",
+      "used_at": "2027-01-02T13:53:14.094290+00:00"
+    },
+    {
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/a7/Fernando_Alonso_%28ESP%29_Ferrari_F150_close-up.Formula_One_Testing%2C_Day_1%2C_Valencia%2C_Spain%2C_Tuesday_1_February_2011.jpg/1920px-Fernando_Alonso_%28ESP%29_Ferrari_F150_close-up.Formula_One_Testing%2C_Day_1%2C_Valencia%2C_Spain%2C_Tuesday_1_February_2011.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+      "sha1": "19ac6765c28f8efd",
+      "dhash": "27391c1818598406",
+      "title": "File:Fernando Alonso (ESP) Ferrari F150 close-up.Formula One Testing, Day 1, Valencia, Spain, Tuesday 1 February 2011.jp",
+      "used_at": "2027-01-02T13:53:14.094290+00:00"
+    },
+    {
+      "url": "https://thumb.wikimedia.org/wikipedia/commons/thumb/5/5f/George_Russell_2020_Tuscan_Grand_Prix_-_race_day.jpg/1920px-George_Russell_2020_Tuscan_Grand_Prix_-_race_day.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=thumbnail",
+      "sha1": "2d30fe8c26eb89ff",
+      "dhash": "f32c6444c6d69080",
+      "title": "File:George Russell 2020 Tuscan Grand Prix - race day.jpg",
+      "used_at": "2027-01-02T13:58:48.664046+00:00"
     }
   ]
 }
